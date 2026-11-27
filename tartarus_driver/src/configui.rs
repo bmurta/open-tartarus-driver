@@ -38,6 +38,26 @@ struct KeyOptions {
     media: Vec<String>,
 }
 
+// One row of GET /api/windows — the "Target Windows" panel's picker of
+// currently open windows (targeting.rs).
+#[derive(Serialize)]
+struct OpenWindow {
+    process: String,
+    path: String,
+    title: String,
+}
+
+fn open_windows() -> Vec<OpenWindow> {
+    let mut list: Vec<OpenWindow> = crate::targeting::list_windows()
+        .into_iter()
+        .filter(|w| !w.title.is_empty() && !w.process.is_empty())
+        .map(|w| OpenWindow { process: w.process, path: w.path, title: w.title })
+        .collect();
+    list.sort_by_key(|w| (w.process.to_lowercase(), w.title.to_lowercase()));
+    list.dedup_by(|a, b| a.path == b.path && a.title == b.title);
+    list
+}
+
 #[derive(Serialize)]
 struct DeviceInfo {
     model: Option<&'static str>,
@@ -386,6 +406,13 @@ fn handle_request(request: tiny_http::Request) {
             let depths = CALIBRATION_DEPTHS.lock().map(|d| d.to_vec()).unwrap_or_else(|_| vec![0; NUM_KEYS]);
             let live = CalibrationLive { active: CALIBRATION_ACTIVE.load(Ordering::SeqCst), depths };
             let json = serde_json::to_string(&live).unwrap_or_else(|_| "{\"active\":false,\"depths\":[]}".to_string());
+            request.respond(json_response(json, 200))
+        }
+        // Window titles can be personal (chats, documents), but this server
+        // only listens on 127.0.0.1 and every request has already passed
+        // request_origin_is_trusted, so no other website can read them.
+        (Method::Get, "/api/windows") => {
+            let json = serde_json::to_string(&open_windows()).unwrap_or_else(|_| "[]".to_string());
             request.respond(json_response(json, 200))
         }
         (Method::Get, "/api/version") => {

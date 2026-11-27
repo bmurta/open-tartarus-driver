@@ -187,6 +187,33 @@ While a non-Default layer is active, Alt itself is never sent to the OS (the but
 
 **Known limitation (only when Interception isn't installed)**: if the Interception driver isn't available, the driver automatically falls back to the old `WH_KEYBOARD_LL` hook on the Pro (on the V2, Interception is required for key remapping as well). In that case device discrimination isn't possible, so the "real keyboard's Alt gets blocked too" limitation returns (look for `falling back to the hook-based Hypershift detection` in the startup log). If there's no reason not to, installing Interception (see `README.md`) is recommended.
 
+### 6.5 Target windows (send keys only to specific windows, even in the background)
+
+Turn this on in `configui`'s **Target Windows** panel (or `config.toml`'s `[targeting]` section) to make the keypad type only into chosen windows — for example, keep controlling World of Warcraft with the Tartarus while you read a guide in your browser. Your real keyboard is never affected. While it's on:
+
+| Situation | Where each Tartarus key goes |
+|---|---|
+| None of the listed windows is open | The focused window, as usual (as if this were off) |
+| A listed window is the one you're in | That window, the normal way (`SendInput`) |
+| A listed window is open but you're in another window | Straight to the listed window in the background; the window you're in gets nothing |
+
+- **Program** is the file name (`Wow.exe`), compared case-insensitively. To tell apart programs with the same file name, add the folder: every World of Warcraft edition runs a `Wow.exe` titled "World of Warcraft", so use `_retail_\Wow.exe` or `_forever_\Wow.exe` (or the full path) to target just one. **Window title contains** optionally narrows it further. Pick from **Add an open window…** to fill a row in automatically.
+- **Broadcast** off (default): each key goes to one window — the focused target if you're in one, otherwise the target you used most recently. Broadcast on: every matching window gets every key.
+- **Tray menu → "Target windows only"** switches it on/off without opening the settings page (greyed out until at least one window is listed).
+- Media/volume keys always work system-wide, regardless of this setting.
+
+**Limitations** (how Windows works, not something this driver can change): a background window only reacts if the program reads keys from its window messages — World of Warcraft does, but most modern shooters (Raw Input/DirectInput) ignore keys while unfocused. Shift/Ctrl/Alt combinations may not register in a background window. A program running as administrator only receives keys if Tartarus Driver also runs as administrator (`logs/run.log` says so). Anti-cheat (section 7) applies here too.
+
+**Try a program first** — this sends one key to a program's windows after a 3-second pause, so you can click into another window first:
+
+```powershell
+.\tartarus_driver.exe sendto                      # list open windows (program, title, full path)
+.\tartarus_driver.exe sendto Wow.exe 1            # tap "1" in every Wow.exe window
+.\tartarus_driver.exe sendto _forever_\Wow.exe 1  # just the WoW Forever edition
+```
+
+> **Broadcast and World of Warcraft**: Blizzard's rules forbid software that copies one keypress to several game clients ("input broadcasting"), with warnings, suspensions or permanent bans as the penalty — this covers every Blizzard WoW edition. Sending keys to a single background WoW window is not broadcasting, but whether Blizzard is fine with it is your call.
+
 ### 7. Anti-cheat-protected games
 
 Some games ignore this driver's input entirely, or refuse to launch while it's running — **confirmed on real hardware**: Valorant (Riot Vanguard) works fine, Apex Legends (Easy Anti-Cheat) does not accept any input from this driver. Administrator privileges don't change this. The cause is intentional anti-cheat behavior, not a bug in this driver: `SendInput` (how this driver, and virtually every remapping/macro tool, sends keystrokes) carries an OS-level "synthetic input" signal that some anti-cheat engines specifically detect and discard; third-party kernel drivers like Interception have also been reported to trigger some engines' launch-block checks. There is no reliable workaround for an EAC-protected title — this is deliberate anti-cheat design (see README's "Known limitation" section for more detail, including an account-risk note). Don't reach for a hardware adapter or virtual-controller-based workaround instead — that's not a safe substitute either, and for some titles it's a bannable-by-policy device regardless of whether it's technically detected (e.g. Apex Legends' Respawn explicitly bans Cronus Zen/Titan Two-class adapters as of March 2026, permanently and without appeal). If a specific game doesn't respond to this driver, this is almost certainly why — it's not worth spending time debugging further.
@@ -389,6 +416,33 @@ reactive_speed = 2       # 1-4、reactiveで使用
 **2026-07-21修正**: 以前はこのAlt検知がソースデバイスを判別しない`WH_KEYBOARD_LL`フックで実装されていたため、`tartarus_driver`が動いている間は実キーボードのAlt(Alt+Tab、Alt+F4等)も一緒にOSに届かなくなる問題があった。現在はD-pad同様Interception経由のデバイス判別処理に統一されており、**Tartarus本体のAlt(Hyper Response)だけが対象になる。実キーボードのAlt+Tab等は影響を受けない**(実機確認済み)。
 
 **既知の制約(Interception未インストール時のみ)**: Interceptionドライバが利用できない場合に限り、Proでは旧`WH_KEYBOARD_LL`フックへ自動的にフォールバックする(V2ではキーリマップ自体にもInterceptionが必須)。この場合はデバイス判別ができないため、上記の「実キーボードのAltも道連れでブロックされる」制約が復活する(起動時ログに`falling back to the hook-based Hypershift detection`と出ていれば該当)。Interceptionを未インストールのままにする理由がなければ、`README.md`の手順でインストールしておくことを推奨。
+
+### 6.5 送信先ウィンドウ(特定のウィンドウだけにキーを送る・バックグラウンドでも)
+
+`configui`の**送信先ウィンドウ**パネル(または`config.toml`の`[targeting]`セクション)でオンにすると、キーパッドの入力が指定したウィンドウだけに送られる — 例えば、ブラウザで攻略サイトを読みながらTartarusでWorld of Warcraftを操作し続けられる。本物のキーボードには一切影響しない。オンの間は:
+
+| 状況 | Tartarusの各キーの送り先 |
+|---|---|
+| 指定ウィンドウがどれも開いていない | いつも通り操作中のウィンドウ(オフと同じ) |
+| 操作中のウィンドウが指定ウィンドウ | そのウィンドウに通常の方法(`SendInput`)で |
+| 指定ウィンドウは開いているが、別のウィンドウを操作中 | バックグラウンドの指定ウィンドウへ直接。操作中のウィンドウには届かない |
+
+- **プログラム**はファイル名(`Wow.exe`、大文字小文字は区別しない)。同じファイル名のプログラムを区別するにはフォルダを付ける: World of Warcraftはどのエディションも「World of Warcraft」というタイトルの`Wow.exe`なので、一方だけを対象にするには`_retail_\Wow.exe`や`_forever_\Wow.exe`(またはフルパス)を指定する。**ウィンドウタイトルに含む文字**で任意にさらに絞り込める。**開いているウィンドウを追加…**から選ぶと行が自動で入力される。
+- **ブロードキャスト**オフ(既定): 各キーは1つのウィンドウへ — 操作中のウィンドウが送信先ならそこ、そうでなければ最後に使った送信先。オン: 一致するすべてのウィンドウに全キーを送る。
+- **トレイメニュー →「Target windows only」**で設定画面を開かずにオン/オフできる(ウィンドウが1つも登録されていない間はグレー表示)。
+- メディア/音量キーはこの設定に関係なく常にシステム全体に効く。
+
+**制約**(Windowsの仕組みによるもので、本ドライバでは変えられない): バックグラウンドのウィンドウが反応するのは、ウィンドウメッセージからキーを読むプログラムだけ — World of Warcraftは対応しているが、最近のFPSの多く(Raw Input/DirectInput)は非アクティブ中のキーを無視する。Shift/Ctrl/Altとの組み合わせはバックグラウンドのウィンドウでは効かない場合がある。管理者として実行中のプログラムには、Tartarus Driverも管理者として実行しないと送れない(`logs/run.log`に表示される)。アンチチート(7章)もここに当てはまる。
+
+**まずプログラムで試す** — 3秒待ってから(その間に別のウィンドウをクリックしておく)、プログラムのウィンドウにキーを1回送る:
+
+```powershell
+.\tartarus_driver.exe sendto                      # 開いているウィンドウ一覧(プログラム・タイトル・フルパス)
+.\tartarus_driver.exe sendto Wow.exe 1            # すべてのWow.exeウィンドウに「1」を送る
+.\tartarus_driver.exe sendto _forever_\Wow.exe 1  # WoW Foreverエディションだけ
+```
+
+> **ブロードキャストとWorld of Warcraft**: Blizzardの規約では、1回のキー入力を複数のゲームクライアントに複製するソフト(インプット・ブロードキャスト)が禁止されており、警告・アカウント停止・永久BANの対象になる — BlizzardのすべてのWoWエディションが対象。バックグラウンドの1つのWoWウィンドウに送るのはブロードキャストではないが、Blizzardがそれを認めるかどうかは自己判断で。
 
 ### 7. アンチチート導入済みのゲームについて
 

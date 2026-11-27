@@ -179,3 +179,38 @@ reactive_speed = 2
 #   [layer_indicator]
 #   enabled = true
 #   color = "green"   # "red" | "green" | "blue"
+
+# Optional [targeting] section: send the keypad's keys only to specific
+# windows, even while you're in another window (see USAGE.md §6.5). Off by
+# default — with it off (or no windows listed), keys are sent exactly as
+# without this section. While on:
+#   - none of the listed windows is open -> keys go to the focused window,
+#     as usual;
+#   - you're in a listed window          -> keys go to it the normal way;
+#   - a listed window is open but you're elsewhere -> keys go straight to
+#     the listed window in the background, and the focused window gets
+#     nothing.
+# Background delivery only works with programs that read keys from their
+# window messages (World of Warcraft does; most modern shooters don't).
+# Media/volume keys always work system-wide.
+#   enabled: true | false
+#   broadcast: false (default) = each key goes to ONE window (the focused
+#     target, else the target used most recently); true = every matching
+#     window gets every key. Blizzard forbids this ("input broadcasting") in
+#     World of Warcraft.
+# Each [[targeting.windows]] entry needs `process`, `title_contains`, or
+# both (both must then match):
+#   process: the program's file name, case-insensitive, ".exe" optional
+#     ("Wow.exe"). With a folder it matches the end of the program's full
+#     path instead — every World of Warcraft edition runs a "Wow.exe", so
+#     "_retail_\\Wow.exe" or "_forever_\\Wow.exe" picks one (in a TOML
+#     "..." string a backslash is written "\\"; or use '...' quotes:
+#     '_forever_\Wow.exe').
+#   title_contains: text the window title must contain, case-insensitive.
+# Test a program first with: tartarus_driver sendto Wow.exe 1
+#   [targeting]
+#   enabled = true
+#   broadcast = false
+#
+#   [[targeting.windows]]
+#   process = '_forever_\Wow.exe'

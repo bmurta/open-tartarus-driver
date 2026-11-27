@@ -8,7 +8,8 @@
 //
 // Menu: "Open settings" opens the configui web page (assumed already running —
 // see run_tray_mode in main.rs, which starts it on its own thread before this
-// one) in the default browser; a disabled "Version: vX.Y.Z" line for at-a-
+// one) in the default browser; "Target windows only" switches config.toml's
+// [targeting] on/off (see toggle_targeting); a disabled "Version: vX.Y.Z" line for at-a-
 // glance version info; "Check for updates" opens the public repo's Releases
 // page (no auto-update check of any kind — this project makes no background
 // network calls on its own, by design; it's just a shortcut to the URL);
@@ -35,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW,
     PostQuitMessage, RegisterClassExW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
-    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_DISABLED, MF_GRAYED, MF_SEPARATOR,
+    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_SEPARATOR,
     MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
@@ -45,6 +46,7 @@ const IDM_OPEN_SETTINGS: usize = 1;
 const IDM_QUIT: usize = 2;
 const IDM_VERSION: usize = 3;
 const IDM_CHECK_UPDATES: usize = 4;
+const IDM_TOGGLE_TARGETING: usize = 5;
 const TRAY_ICON_ID: u32 = 1;
 const CLASS_NAME: PCWSTR = w!("TartarusDriverTrayWindowClass");
 
@@ -69,6 +71,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             match wparam.0 & 0xffff {
                 IDM_OPEN_SETTINGS => open_settings_page(),
                 IDM_CHECK_UPDATES => open_releases_page(),
+                IDM_TOGGLE_TARGETING => toggle_targeting(),
                 IDM_QUIT => {
                     println!("[tray] \"Quit\" selected — shutting down.");
                     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
@@ -103,6 +106,20 @@ fn show_context_menu(hwnd: HWND) {
             return;
         };
         let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_SETTINGS, w!("Open settings (configui)"));
+        // [targeting] on/off (targeting.rs). Greyed out until at least one
+        // target window is set up, since turning it on would do nothing.
+        let targeting = &crate::cfg().targeting;
+        if targeting.windows.is_empty() {
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED | MF_DISABLED,
+                IDM_TOGGLE_TARGETING,
+                w!("Target windows only (set up in settings)"),
+            );
+        } else {
+            let checked = if targeting.enabled { MF_CHECKED } else { Default::default() };
+            let _ = AppendMenuW(menu, MF_STRING | checked, IDM_TOGGLE_TARGETING, w!("Target windows only"));
+        }
         let version_label = to_wide(&format!("Version: v{}", crate::VERSION));
         let _ = AppendMenuW(
             menu,
@@ -130,6 +147,27 @@ fn open_settings_page() {
         // (legacy ABI quirk), not worth inspecting — worst case the browser
         // just doesn't open, which the user notices immediately.
         let _ = ShellExecuteW(None, w!("open"), w!("http://127.0.0.1:7878/"), None, None, SW_SHOWNORMAL);
+    }
+}
+
+// Flips [targeting] enabled in config.toml (the same save path configui
+// uses); the driver loop's hot-reload applies it within about a second, so
+// the tray, configui and the file can never disagree.
+// try_reload, not load: a broken config.toml must not be overwritten with
+// built-in defaults just because this menu item was clicked.
+fn toggle_targeting() {
+    let Some(current) = crate::config::try_reload() else {
+        eprintln!("[tray] WARNING: config.toml is missing or invalid; fix it in settings before toggling Target windows only.");
+        return;
+    };
+    let mut payload = crate::config::ConfigPayload::from_driver_config(&current);
+    payload.targeting_enabled = !payload.targeting_enabled;
+    match payload.validate_and_save() {
+        Ok(()) => println!(
+            "[tray] Target windows only turned {}.",
+            if payload.targeting_enabled { "on" } else { "off" }
+        ),
+        Err(e) => eprintln!("[tray] WARNING: could not change Target windows only: {e}"),
     }
 }
 

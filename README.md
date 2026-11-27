@@ -23,6 +23,7 @@
 - **D-pad / wheel / middle-click remap** at the kernel level (via [Interception](https://github.com/oblitum/Interception)) — a real keyboard/mouse plugged in at the same time is never affected
 - **Hyper Shift**: the "Hyper Response" thumb button, fully configurable — either a layer-switch trigger (momentary hold, or toggle cycling through 2-3 layers) or a plain modifier key passthrough (default Alt), with no side effects on a real keyboard's Alt+Tab
 - **LED lighting control** — static color, breathing, spectrum, wave, and reactive effects (plus side layer/profile indicator LEDs, confirmed working on the V2)
+- **Target windows** (optional) — send the keypad's keys only to chosen windows (e.g. World of Warcraft), even while you're in another window; optionally broadcast to every matching window (see `USAGE.md` §6.5 for limits, and Blizzard's rule against input broadcasting)
 - **Runs in the background indefinitely**, optionally from a system tray icon (`tray` mode) with no console window
 
 ### Screenshots
@@ -115,6 +116,7 @@ Licensed under the **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
 - **十字キー・ホイール・中クリックのカーネルレベルリマップ**([Interception](https://github.com/oblitum/Interception)経由) — 同時に接続している実キーボード・実マウスには一切影響しない
 - **ハイパーシフト** — 「Hyper Response」サムボタンの動作を設定可能。レイアウト切替(モーメンタリ=押している間、またはトグル=押すたびに2〜3レイヤーを巡回)か、普通の修飾キー(既定Alt)としてそのまま送信するかを選べる。実キーボードのAlt+Tabに副作用なし
 - **LEDライティング制御** — 単色・呼吸・スペクトラム・ウェーブ・リアクティブの各エフェクト(V2では側面のレイヤー/プロファイルインジケータLEDの点灯も確認済み)
+- **送信先ウィンドウ**(任意) — キーパッドの入力を指定したウィンドウ(例: World of Warcraft)だけに送る。別のウィンドウを操作中でも有効。一致するすべてのウィンドウへのブロードキャストも可能(制約とBlizzardのインプット・ブロードキャスト禁止規約については`USAGE.md` 6.5章を参照)
 - **無期限のバックグラウンド実行**、コンソール窓を出さないタスクトレイモード(`tray`)にも対応
 
 ### スクリーンショット

@@ -3,11 +3,18 @@
 // required and the first invalid name aborts the whole save with a specific
 // error message — see the module doc comment in config/mod.rs.
 
-use super::{build_effect, DriverConfig};
+use super::{build_effect, DriverConfig, MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS};
 use crate::lighting::{Effect, LightingConfig, ProfileLedColor, WaveDirection};
 use crate::vkname::{vk_from_name, vk_to_name};
 use crate::NUM_KEYS;
 use serde::{Deserialize, Serialize};
+
+// One [[targeting.windows]] entry as the configui page edits it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TargetWindowPayload {
+    pub process: String,
+    pub title_contains: String,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct ConfigPayload {
@@ -40,6 +47,9 @@ pub struct ConfigPayload {
     pub lighting_reactive_speed: u8,     // 1-4, relevant for reactive
     pub layer_indicator_enabled: bool,
     pub layer_indicator_color: String, // "red" | "green" | "blue"
+    pub targeting_enabled: bool,
+    pub targeting_broadcast: bool,
+    pub targeting_windows: Vec<TargetWindowPayload>,
     pub language: String,              // "en" | "ja" — configui's own display language
 }
 
@@ -102,6 +112,14 @@ impl ConfigPayload {
                 .as_ref()
                 .map(|l| l.color.name().to_string())
                 .unwrap_or_else(|| "green".to_string()),
+            targeting_enabled: cfg.targeting.enabled,
+            targeting_broadcast: cfg.targeting.broadcast,
+            targeting_windows: cfg
+                .targeting
+                .windows
+                .iter()
+                .map(|w| TargetWindowPayload { process: w.process.clone(), title_contains: w.title_contains.clone() })
+                .collect(),
             language: cfg.configui.language.clone(),
         }
     }
@@ -203,6 +221,23 @@ impl ConfigPayload {
                 self.layer_indicator_color
             ));
         }
+        if self.targeting_windows.len() > MAX_TARGET_WINDOWS {
+            return Err(format!("targeting: at most {MAX_TARGET_WINDOWS} windows can be listed"));
+        }
+        for (i, w) in self.targeting_windows.iter().enumerate() {
+            let label = format!("targeting.windows entry {}", i + 1);
+            if w.process.trim().is_empty() && w.title_contains.trim().is_empty() {
+                return Err(format!("{label}: fill in the program name, the title text, or both"));
+            }
+            for (field, value) in [("program", &w.process), ("title", &w.title_contains)] {
+                if value.len() > MAX_TARGET_FIELD_LEN {
+                    return Err(format!("{label}: the {field} is longer than {MAX_TARGET_FIELD_LEN} characters"));
+                }
+                if value.chars().any(char::is_control) {
+                    return Err(format!("{label}: the {field} contains a line break or control character"));
+                }
+            }
+        }
         if self.language != "en" && self.language != "ja" {
             return Err(format!(
                 "configui.language: \"{}\" must be \"en\" or \"ja\"",
@@ -272,6 +307,24 @@ impl ConfigPayload {
             self.layer_indicator_enabled, self.layer_indicator_color
         )
         .unwrap();
+        write!(
+            s,
+            "\n[targeting]\nenabled = {}\nbroadcast = {}\n",
+            self.targeting_enabled, self.targeting_broadcast
+        )
+        .unwrap();
+        for w in &self.targeting_windows {
+            // User-typed text (a window title can contain quotes or
+            // backslashes), so it goes through toml's own string quoting
+            // rather than being pasted between quotes like the key names.
+            write!(
+                s,
+                "\n[[targeting.windows]]\nprocess = {}\ntitle_contains = {}\n",
+                toml::Value::String(w.process.trim().to_string()),
+                toml::Value::String(w.title_contains.trim().to_string())
+            )
+            .unwrap();
+        }
         write!(s, "\n[configui]\nlanguage = \"{}\"\n", self.language).unwrap();
         s
     }
@@ -475,6 +528,48 @@ mod tests {
         assert_eq!(cfg.configui.language, "en");
         let payload = ConfigPayload::from_driver_config(&cfg);
         assert_eq!(payload.language, "en");
+        assert!(payload.validate().is_ok());
+    }
+
+    #[test]
+    fn targeting_round_trips_through_toml_including_awkward_titles() {
+        let mut payload = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+        assert!(!payload.targeting_enabled);
+        assert!(payload.targeting_windows.is_empty());
+        payload.targeting_enabled = true;
+        payload.targeting_broadcast = true;
+        payload.targeting_windows = vec![
+            TargetWindowPayload { process: "Wow.exe".into(), title_contains: String::new() },
+            TargetWindowPayload { process: String::new(), title_contains: r#"My "Main" \ toon"#.into() },
+        ];
+        assert!(payload.validate().is_ok());
+
+        let path = std::env::temp_dir().join("tartarus_test_targeting_round_trip.toml");
+        std::fs::write(&path, payload.to_toml_string()).unwrap();
+        let cfg = super::super::load::try_reload_from_for_tests(&path).expect("generated TOML must parse");
+        let _ = std::fs::remove_file(&path);
+        assert!(cfg.targeting.enabled);
+        assert!(cfg.targeting.broadcast);
+        assert_eq!(cfg.targeting.windows.len(), 2);
+        assert_eq!(cfg.targeting.windows[0].process, "Wow.exe");
+        assert_eq!(cfg.targeting.windows[1].title_contains, r#"My "Main" \ toon"#);
+        assert_eq!(ConfigPayload::from_driver_config(&cfg).targeting_windows, payload.targeting_windows);
+    }
+
+    #[test]
+    fn payload_rejects_bad_target_windows() {
+        let mut payload = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+        payload.targeting_windows = vec![TargetWindowPayload { process: " ".into(), title_contains: String::new() }];
+        assert!(payload.validate().unwrap_err().contains("entry 1"));
+        payload.targeting_windows = vec![TargetWindowPayload { process: "a\nb".into(), title_contains: String::new() }];
+        assert!(payload.validate().is_err());
+        payload.targeting_windows =
+            vec![TargetWindowPayload { process: "x".repeat(MAX_TARGET_FIELD_LEN + 1), title_contains: String::new() }];
+        assert!(payload.validate().is_err());
+        payload.targeting_windows =
+            vec![TargetWindowPayload { process: "Wow.exe".into(), title_contains: String::new() }; MAX_TARGET_WINDOWS + 1];
+        assert!(payload.validate().is_err());
+        payload.targeting_windows.truncate(MAX_TARGET_WINDOWS);
         assert!(payload.validate().is_ok());
     }
 

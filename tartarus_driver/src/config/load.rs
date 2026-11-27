@@ -4,7 +4,10 @@
 // module doc comment in config/mod.rs for how this differs from payload.rs's
 // stricter, interactive-save semantics.
 
-use super::{build_effect, Actuation, ConfiguiSettings, DriverConfig, HypershiftConfig, HypershiftMode, SwitchStyle};
+use super::{
+    build_effect, Actuation, ConfiguiSettings, DriverConfig, HypershiftConfig, HypershiftMode, SwitchStyle,
+    TargetingConfig, WindowRule, MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS,
+};
 use crate::lighting::{LayerIndicatorConfig, LightingConfig, ProfileLedColor};
 use crate::vkname::vk_from_name;
 use crate::{eprintln, println, NUM_KEYS};
@@ -75,6 +78,19 @@ struct RawLayerIndicator {
 }
 
 #[derive(Deserialize, Default)]
+struct RawWindowRule {
+    process: Option<String>,
+    title_contains: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawTargeting {
+    enabled: Option<bool>,
+    broadcast: Option<bool>,
+    windows: Option<Vec<RawWindowRule>>,
+}
+
+#[derive(Deserialize, Default)]
 struct RawConfigui {
     language: Option<String>,
 }
@@ -89,6 +105,7 @@ struct RawConfig {
     actuation: Option<RawActuation>,
     lighting: Option<RawLighting>,
     layer_indicator: Option<RawLayerIndicator>,
+    targeting: Option<RawTargeting>,
     configui: Option<RawConfigui>,
 }
 
@@ -259,6 +276,49 @@ fn apply_layer_indicator(target: &mut Option<LayerIndicatorConfig>, provided: &O
     }
 }
 
+// Applies [targeting], if present. enabled/broadcast are independent
+// booleans; each [[targeting.windows]] entry is checked on its own and a bad
+// one (both parts empty, or absurdly long) is skipped with a warning while
+// the rest still apply — the same per-entry fail-open as the keymaps.
+fn apply_targeting(target: &mut TargetingConfig, provided: &Option<RawTargeting>) {
+    let Some(raw) = provided else { return };
+    if let Some(enabled) = raw.enabled {
+        target.enabled = enabled;
+    }
+    if let Some(broadcast) = raw.broadcast {
+        target.broadcast = broadcast;
+    }
+    let Some(entries) = &raw.windows else { return };
+    for (i, entry) in entries.iter().enumerate() {
+        let n = i + 1;
+        if target.windows.len() >= MAX_TARGET_WINDOWS {
+            eprintln!(
+                "WARNING: config.toml [targeting] has more than {MAX_TARGET_WINDOWS} windows \
+                 entries; ignoring the rest."
+            );
+            break;
+        }
+        let process = entry.process.as_deref().unwrap_or("");
+        let title = entry.title_contains.as_deref().unwrap_or("");
+        if process.len() > MAX_TARGET_FIELD_LEN || title.len() > MAX_TARGET_FIELD_LEN {
+            eprintln!(
+                "WARNING: config.toml [[targeting.windows]] entry {n} is longer than \
+                 {MAX_TARGET_FIELD_LEN} characters; ignoring it."
+            );
+            continue;
+        }
+        let rule = WindowRule::new(process, title);
+        if rule.is_empty() {
+            eprintln!(
+                "WARNING: config.toml [[targeting.windows]] entry {n} has neither `process` nor \
+                 `title_contains`; ignoring it."
+            );
+            continue;
+        }
+        target.windows.push(rule);
+    }
+}
+
 // Applies [configui], if present. Purely a UI preference (never read by the
 // driver's own analog loop), so an invalid value just falls back to the
 // default ("en") with a warning rather than affecting anything functional.
@@ -307,6 +367,11 @@ pub fn try_reload() -> Option<DriverConfig> {
 // unit-testable against a throwaway temp file (missing-file / unparseable /
 // partially-invalid cases) without ever touching the real, user-editable
 // config.toml that crate::config_path() always resolves to.
+#[cfg(test)]
+pub(super) fn try_reload_from_for_tests(path: &std::path::Path) -> Option<DriverConfig> {
+    try_reload_from(path)
+}
+
 fn try_reload_from(path: &std::path::Path) -> Option<DriverConfig> {
     let mut cfg = DriverConfig::defaults();
 
@@ -361,6 +426,7 @@ fn try_reload_from(path: &std::path::Path) -> Option<DriverConfig> {
     apply_actuation(&mut cfg.actuation, &raw.actuation);
     apply_lighting(&mut cfg.lighting, &raw.lighting);
     apply_layer_indicator(&mut cfg.layer_indicator, &raw.layer_indicator);
+    apply_targeting(&mut cfg.targeting, &raw.targeting);
     apply_configui(&mut cfg.configui, &raw.configui);
 
     println!("Loaded config.toml from {}.", path.display());
@@ -507,6 +573,52 @@ mod tests {
         let disabled = Some(RawLayerIndicator { enabled: Some(false), color: Some("red".to_string()) });
         apply_layer_indicator(&mut indicator2, &disabled);
         assert!(indicator2.is_none());
+    }
+
+    #[test]
+    fn targeting_is_off_by_default_and_parses_from_toml() {
+        assert!(!DriverConfig::defaults().targeting.is_active());
+
+        let path = std::env::temp_dir().join("tartarus_test_targeting.toml");
+        std::fs::write(
+            &path,
+            r#"
+[targeting]
+enabled = true
+broadcast = true
+
+[[targeting.windows]]
+process = "Wow.exe"
+
+[[targeting.windows]]
+title_contains = "Forever"
+
+[[targeting.windows]]
+process = ""
+"#,
+        )
+        .unwrap();
+        let cfg = try_reload_from(&path).expect("valid TOML");
+        let _ = std::fs::remove_file(&path);
+        assert!(cfg.targeting.enabled);
+        assert!(cfg.targeting.broadcast);
+        // The third entry (both parts empty) is skipped, the other two kept.
+        assert_eq!(
+            cfg.targeting.windows,
+            vec![WindowRule::new("Wow.exe", ""), WindowRule::new("", "Forever")]
+        );
+        assert!(cfg.targeting.is_active());
+    }
+
+    #[test]
+    fn apply_targeting_caps_the_number_of_windows() {
+        let mut targeting = TargetingConfig::disabled();
+        let many = (0..MAX_TARGET_WINDOWS + 5)
+            .map(|i| RawWindowRule { process: Some(format!("game{i}.exe")), title_contains: None })
+            .collect();
+        apply_targeting(&mut targeting, &Some(RawTargeting { enabled: None, broadcast: None, windows: Some(many) }));
+        assert_eq!(targeting.windows.len(), MAX_TARGET_WINDOWS);
+        assert!(!targeting.enabled); // untouched when not given
     }
 
     #[test]

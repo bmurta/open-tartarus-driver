@@ -12,6 +12,7 @@ mod dpad;
 mod emulate;
 mod hypershift;
 mod lighting;
+mod targeting;
 mod tray;
 mod v2keys;
 mod vkname;
@@ -375,7 +376,16 @@ fn explicit_scan_code(vk: VIRTUAL_KEY) -> Option<(u16, bool)> {
     }
 }
 
+// Every key this driver outputs goes through here. With config.toml's
+// [targeting] off (the default) this is exactly send_input_raw; with it on,
+// targeting.rs may post the key to chosen background windows instead (e.g.
+// World of Warcraft while you're in a browser).
 fn send_key(vk: VIRTUAL_KEY, key_up: bool) {
+    targeting::send_key(vk, key_up);
+}
+
+// The plain SendInput path (to whatever window is focused).
+pub(crate) fn send_input_raw(vk: VIRTUAL_KEY, key_up: bool) {
     let key_up_flag = if key_up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
     let ki = match explicit_scan_code(vk) {
         // Scan-code-based send: wVk is ignored by SendInput once
@@ -610,6 +620,11 @@ fn main() {
         }
         Some("emulate") => {
             emulate::run_emulator();
+            return;
+        }
+        Some("sendto") => {
+            let rest: Vec<String> = env::args().skip(2).collect();
+            targeting::run_sendto(&rest);
             return;
         }
         _ => {}
@@ -979,6 +994,8 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // v2keys ignore any key pressed in the last moments before the process
     // exits, which would otherwise be sent down and never released.
     v2keys::shutdown();
+    // Anything still held on a [targeting] background route.
+    targeting::release_all();
 
     println!("Done.");
 }

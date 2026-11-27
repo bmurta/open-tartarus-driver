@@ -17,6 +17,7 @@
     --accent-text: #ffffff;
     --ok: #1e8e3e;
     --err: #d93025;
+    --warn: #a15c00;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -27,6 +28,7 @@
       --border: #48484a;
       --accent: #409cff;
       --accent-text: #0b0b0c;
+      --warn: #f0a64b;
     }
   }
   * { box-sizing: border-box; }
@@ -119,6 +121,32 @@
   .calib-row button { padding: 0.4rem 1rem; font-size: 0.85rem; }
   td input[type="number"] { width: 4.5rem; }
   td input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+  input[type="text"] {
+    width: 100%;
+    padding: 0.3rem 0.4rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.92rem;
+  }
+  .check-line { display: flex; align-items: center; gap: 0.4rem; font-size: 0.92rem; margin: 0 0 0.5rem; }
+  .check-line input { width: auto; margin: 0; }
+  .targets-table { margin-top: 0.5rem; }
+  .targets-table td:first-child { color: var(--text); width: 45%; }
+  .targets-table td:last-child { width: 1%; white-space: nowrap; }
+  .targets-empty td { color: var(--muted); font-style: italic; }
+  .target-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
+  .target-tools select { flex: 1 1 18rem; width: auto; min-width: 0; }
+  button.secondary {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    padding: 0.35rem 0.9rem;
+    font-size: 0.85rem;
+  }
+  button.icon-btn { padding: 0.25rem 0.6rem; }
+  .hint.warn { color: var(--warn); }
   .depth-bar-wrap {
     position: relative;
     display: inline-block;
@@ -343,6 +371,35 @@
     <p class="hint" data-i18n-html="hintLayerIndicatorHtml"></p>
   </div>
 
+  <div class="panel" id="panel-targeting">
+    <h2 data-i18n="panelTargeting">Target Windows</h2>
+    <label class="check-line">
+      <input type="checkbox" id="targeting-enabled">
+      <span data-i18n="labelTargetingEnable">Send the keypad's keys only to the windows below, even when they're in the background</span>
+    </label>
+    <label class="check-line">
+      <input type="checkbox" id="targeting-broadcast">
+      <span data-i18n="labelTargetingBroadcast">Send every key to all matching windows at once (broadcast)</span>
+    </label>
+    <table class="targets-table">
+      <thead>
+        <tr>
+          <th data-i18n="thTargetProgram">Program</th>
+          <th data-i18n="thTargetTitle">Window title contains (optional)</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="targeting-body"></tbody>
+    </table>
+    <div class="target-tools">
+      <select id="targeting-open-windows" aria-label="Open windows"></select>
+      <button type="button" class="secondary" id="targeting-refresh-btn" data-i18n="btnRefreshWindows">Refresh</button>
+      <button type="button" class="secondary" id="targeting-add-btn" data-i18n="btnAddTargetRow">Add empty row</button>
+    </div>
+    <p class="hint" data-i18n-html="hintTargetingHtml"></p>
+    <p class="hint warn" data-i18n-html="hintTargetingBroadcastHtml"></p>
+  </div>
+
   <div class="actions">
     <button id="save-btn" data-i18n="btnSave">Save</button>
     <span id="status"></span>
@@ -429,6 +486,21 @@ const I18N = {
     optColorGreen: "Green",
     optColorBlue: "Blue",
     hintLayerIndicatorHtml: 'When enabled, the side indicator LED lights up whenever a non-Default layer (Layer1/Layer2) is active — in the "Hyper Shift" panel above, this means Momentary while held, or Toggle whenever it has cycled away from Default — and turns off on Default. Not used at all in Modifier Key mode (the layer never changes). This is a separate LED (one of the 3 side LEDs) from the main key lighting panel above, so it doesn\'t interfere with effects like Spectrum. Confirmed working on the Tartarus V2; still unverified on the Tartarus Pro (see <code>research.md</code>). If it doesn\'t light up, check <code>logs/run.log</code> for <code>WARNING: failed to send layer indicator ...</code>.',
+    panelTargeting: "Target Windows",
+    labelTargetingEnable: "Send the keypad's keys only to the windows below, even when they're in the background",
+    labelTargetingBroadcast: "Send every key to all matching windows at once (broadcast)",
+    thTargetProgram: "Program",
+    thTargetTitle: "Window title contains (optional)",
+    phTargetProgram: "e.g. Wow.exe or _forever_\\Wow.exe",
+    phTargetTitle: "any title",
+    targetsEmpty: "No windows yet — pick one from the list below.",
+    optPickOpenWindow: "Add an open window…",
+    optNoOpenWindows: "(no windows found — click Refresh)",
+    btnRefreshWindows: "Refresh",
+    btnAddTargetRow: "Add empty row",
+    btnRemoveTarget: "Remove",
+    hintTargetingHtml: 'When this is on and one of these windows is open, the keypad types <b>only into it</b> — even while you\'re in another window, like a browser. The window you\'re actually in gets nothing from the keypad (your real keyboard is never affected). If none of them is open, the keypad works normally. If the target is the window you\'re in, keys are sent the normal way. <b>Program</b> is the file name (<code>Wow.exe</code>), or a folder plus file name to tell programs with the same name apart: every World of Warcraft edition runs <code>Wow.exe</code>, so use <code>_retail_\\Wow.exe</code> or <code>_forever_\\Wow.exe</code> to pick one. Without broadcast, each key goes to one window: the focused target, or else the one you used last. Media/volume keys always work system-wide. Only programs that read keys from their window messages react in the background (World of Warcraft does; most modern shooters don\'t). Shift/Ctrl/Alt combos may not register in a background window. A program running as administrator only receives keys if Tartarus Driver also runs as administrator. Test a program first: <code>tartarus_driver sendto Wow.exe 1</code>.',
+    hintTargetingBroadcastHtml: '<b>Broadcast and World of Warcraft:</b> Blizzard\'s rules forbid software that copies one keypress to several game clients ("input broadcasting"), with warnings, suspensions or bans as the penalty. That covers every Blizzard WoW edition. Sending keys to <i>one</i> background WoW window is not broadcasting, but whether Blizzard is fine with it is your call.',
     btnSave: "Save",
     statusSaving: "Saving...",
     statusSaved: "Saved. Applies automatically within ~1s if tartarus_driver is running.",
@@ -513,6 +585,21 @@ const I18N = {
     optColorGreen: "緑",
     optColorBlue: "青",
     hintLayerIndicatorHtml: '有効にすると、側面のインジケータLEDが通常レイヤー以外(Layer1/Layer2)が有効な間点灯し、通常レイヤーに戻ると消灯する — 上の「ハイパーシフト」パネルでモーメンタリなら押している間、トグルなら通常レイヤーから切り替わっている間。修飾キーモードでは一切使われない(レイヤーが変化しないため)。上の「ライティング (LED)」パネルのメインキー照明とは別系統のLED(側面の3灯のうち1つ)なので、スペクトラム等のメイン照明を邪魔しない。Tartarus V2の実機で点灯動作を確認済み。Tartarus Proでは未検証(<code>research.md</code>参照)。光らない場合は<code>logs/run.log</code>の<code>WARNING: failed to send layer indicator ...</code>を確認。',
+    panelTargeting: "送信先ウィンドウ",
+    labelTargetingEnable: "キーパッドの入力を下のウィンドウだけに送る(バックグラウンドでも)",
+    labelTargetingBroadcast: "一致するすべてのウィンドウに同時に送る(ブロードキャスト)",
+    thTargetProgram: "プログラム",
+    thTargetTitle: "ウィンドウタイトルに含む文字(任意)",
+    phTargetProgram: "例: Wow.exe または _forever_\\Wow.exe",
+    phTargetTitle: "タイトル指定なし",
+    targetsEmpty: "まだありません — 下のリストから選んでください。",
+    optPickOpenWindow: "開いているウィンドウを追加…",
+    optNoOpenWindows: "(ウィンドウが見つかりません — 更新を押してください)",
+    btnRefreshWindows: "更新",
+    btnAddTargetRow: "空の行を追加",
+    btnRemoveTarget: "削除",
+    hintTargetingHtml: 'オンにしてこれらのウィンドウのどれかが開いていると、キーパッドの入力は<b>そのウィンドウだけ</b>に送られます — ブラウザなど別のウィンドウを使っている間もです。実際に操作中のウィンドウにはキーパッドの入力は届きません(本物のキーボードには一切影響しません)。どれも開いていなければ通常どおり動作します。送信先が操作中のウィンドウなら通常の方法で送ります。<b>プログラム</b>はファイル名(<code>Wow.exe</code>)、または同名のプログラムを区別するためのフォルダ+ファイル名です。World of Warcraftはどのエディションも<code>Wow.exe</code>なので、<code>_retail_\\Wow.exe</code>や<code>_forever_\\Wow.exe</code>で一方を指定できます。ブロードキャストなしでは各キーは1つのウィンドウ(操作中の送信先、なければ最後に使った送信先)に送られます。メディア/音量キーは常にシステム全体に効きます。バックグラウンドで反応するのは、ウィンドウメッセージからキーを読むプログラムだけです(World of Warcraftは対応、最近のFPSの多くは非対応)。Shift/Ctrl/Altとの組み合わせはバックグラウンドのウィンドウでは効かない場合があります。管理者として実行中のプログラムには、Tartarus Driverも管理者として実行しないと送れません。まずは <code>tartarus_driver sendto Wow.exe 1</code> で試してください。',
+    hintTargetingBroadcastHtml: '<b>ブロードキャストとWorld of Warcraft:</b> Blizzardの規約では、1回のキー入力を複数のゲームクライアントに複製するソフト(インプット・ブロードキャスト)が禁止されており、警告・アカウント停止・BANの対象になります。BlizzardのすべてのWoWエディションが対象です。バックグラウンドの<i>1つの</i>WoWウィンドウに送るのはブロードキャストではありませんが、Blizzardがそれを認めるかどうかはご自身で判断してください。',
     btnSave: "保存",
     statusSaving: "保存中...",
     statusSaved: "保存しました。tartarus_driverが動いていれば約1秒以内に自動反映されます。",
@@ -571,6 +658,139 @@ function applyLanguage(lang) {
   applyModelState();
   updateCalibButtonText();
   renderAutostart();
+  renderTargetingTexts();
+}
+
+// ---- Target Windows panel ----
+// GET /api/windows: [{ process, path, title }] for the windows open right now.
+let openWindows = [];
+
+function targetRows() {
+  return [...document.querySelectorAll('#targeting-body tr.target-row')];
+}
+
+function renderTargetingEmptyRow() {
+  const tbody = document.getElementById('targeting-body');
+  let empty = document.getElementById('targeting-empty-row');
+  if (targetRows().length === 0) {
+    if (!empty) {
+      empty = document.createElement('tr');
+      empty.id = 'targeting-empty-row';
+      empty.className = 'targets-empty';
+      const td = document.createElement('td');
+      td.colSpan = 3;
+      empty.appendChild(td);
+      tbody.appendChild(empty);
+    }
+    empty.firstChild.textContent = (I18N[currentLang] || I18N.en).targetsEmpty;
+  } else if (empty) {
+    empty.remove();
+  }
+}
+
+function addTargetRow(process, title) {
+  const dict = I18N[currentLang] || I18N.en;
+  const tr = document.createElement('tr');
+  tr.className = 'target-row';
+  const cell = (cls, value, placeholderKey) => {
+    const td = document.createElement('td');
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = cls;
+    input.value = value || '';
+    input.maxLength = 260;
+    input.spellcheck = false;
+    input.dataset.placeholderKey = placeholderKey;
+    input.placeholder = dict[placeholderKey];
+    td.appendChild(input);
+    return td;
+  };
+  const tdRemove = document.createElement('td');
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'secondary icon-btn target-remove';
+  remove.textContent = '×';
+  remove.title = dict.btnRemoveTarget;
+  remove.setAttribute('aria-label', dict.btnRemoveTarget);
+  remove.addEventListener('click', () => { tr.remove(); renderTargetingEmptyRow(); });
+  tdRemove.appendChild(remove);
+  tr.append(cell('target-process', process, 'phTargetProgram'), cell('target-title', title, 'phTargetTitle'), tdRemove);
+  document.getElementById('targeting-body').appendChild(tr);
+  renderTargetingEmptyRow();
+  return tr;
+}
+
+function renderOpenWindowsSelect() {
+  const dict = I18N[currentLang] || I18N.en;
+  const select = document.getElementById('targeting-open-windows');
+  const first = document.createElement('option');
+  first.value = '';
+  first.textContent = openWindows.length ? dict.optPickOpenWindow : dict.optNoOpenWindows;
+  const options = openWindows.map((w, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = w.process + ' — ' + w.title;
+    o.title = w.path;
+    return o;
+  });
+  select.replaceChildren(first, ...options);
+  select.value = '';
+}
+
+function renderTargetingTexts() {
+  const dict = I18N[currentLang] || I18N.en;
+  document.querySelectorAll('#targeting-body input[data-placeholder-key]').forEach(input => {
+    input.placeholder = dict[input.dataset.placeholderKey];
+  });
+  document.querySelectorAll('#targeting-body .target-remove').forEach(btn => {
+    btn.title = dict.btnRemoveTarget;
+    btn.setAttribute('aria-label', dict.btnRemoveTarget);
+  });
+  renderTargetingEmptyRow();
+  renderOpenWindowsSelect();
+}
+
+async function loadOpenWindows() {
+  try {
+    const res = await fetch('/api/windows');
+    openWindows = res.ok ? await res.json() : [];
+  } catch (e) {
+    openWindows = [];
+  }
+  renderOpenWindowsSelect();
+}
+
+// "Wow.exe" — or "<folder>\Wow.exe" when another open window runs a program
+// with the same file name from a different folder (e.g. two WoW editions),
+// so the new row matches only the window that was picked.
+function programRuleFor(w) {
+  const twin = openWindows.some(o =>
+    o.process.toLowerCase() === w.process.toLowerCase() && o.path.toLowerCase() !== w.path.toLowerCase());
+  if (!twin) return w.process;
+  const parts = w.path.split(/[\\/]/);
+  return parts.length >= 2 ? parts[parts.length - 2] + '\\' + parts[parts.length - 1] : w.process;
+}
+
+function onPickOpenWindow(e) {
+  const value = e.target.value;
+  e.target.value = '';
+  if (value === '') return;
+  const w = openWindows[Number(value)];
+  if (!w) return;
+  const rule = programRuleFor(w);
+  const already = targetRows().some(tr =>
+    tr.querySelector('.target-process').value.trim().toLowerCase() === rule.toLowerCase() &&
+    !tr.querySelector('.target-title').value.trim());
+  if (!already) addTargetRow(rule, '');
+}
+
+function targetingWindowsValue() {
+  return targetRows()
+    .map(tr => ({
+      process: tr.querySelector('.target-process').value.trim(),
+      title_contains: tr.querySelector('.target-title').value.trim(),
+    }))
+    .filter(w => w.process || w.title_contains);
 }
 
 // ---- Startup panel ("Start with Windows") ----
@@ -783,6 +1003,13 @@ async function init() {
 
   document.getElementById('layer-indicator-enabled').checked = config.layer_indicator_enabled;
   document.getElementById('layer-indicator-color').value = config.layer_indicator_color;
+
+  document.getElementById('targeting-enabled').checked = config.targeting_enabled;
+  document.getElementById('targeting-broadcast').checked = config.targeting_broadcast;
+  document.getElementById('targeting-body').replaceChildren();
+  (config.targeting_windows || []).forEach(w => addTargetRow(w.process, w.title_contains));
+  renderTargetingEmptyRow();
+  loadOpenWindows();
 }
 
 function buildPerKeyActuationTable(config) {
@@ -1013,6 +1240,9 @@ async function save() {
     lighting_reactive_speed: Number(document.getElementById('lighting-speed').value),
     layer_indicator_enabled: document.getElementById('layer-indicator-enabled').checked,
     layer_indicator_color: document.getElementById('layer-indicator-color').value,
+    targeting_enabled: document.getElementById('targeting-enabled').checked,
+    targeting_broadcast: document.getElementById('targeting-broadcast').checked,
+    targeting_windows: targetingWindowsValue(),
     language: currentLang,
   };
 
@@ -1046,6 +1276,11 @@ document.getElementById('hypershift-layer-count').addEventListener('change', upd
 document.getElementById('calib-toggle-btn').addEventListener('click', toggleCalibration);
 document.getElementById('language-select').addEventListener('change', (e) => setLanguage(e.target.value));
 document.getElementById('autostart-enabled').addEventListener('change', (e) => setAutostart(e.target.checked));
+document.getElementById('targeting-open-windows').addEventListener('change', onPickOpenWindow);
+document.getElementById('targeting-refresh-btn').addEventListener('click', loadOpenWindows);
+document.getElementById('targeting-add-btn').addEventListener('click', () => {
+  addTargetRow('', '').querySelector('input').focus();
+});
 window.addEventListener('beforeunload', () => {
   if (calibrationTimer) {
     navigator.sendBeacon('/api/calibration/stop');

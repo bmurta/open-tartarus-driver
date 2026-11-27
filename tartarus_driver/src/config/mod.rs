@@ -150,6 +150,68 @@ impl Actuation {
     }
 }
 
+// One [[targeting.windows]] entry: which window(s) count as a target. Both
+// parts are optional, but at least one must be non-empty (load()/validate()
+// enforce this). A window matches when every non-empty part matches:
+// `process` is the program's file name, compared case-insensitively and with
+// or without ".exe" ("Wow.exe" == "wow") — or, if it contains a folder, the
+// end of the program's full path ("_forever_\Wow.exe"); `title_contains` is
+// a case-insensitive substring of the window title (see
+// targeting::WindowRule::matches). The `*_norm` copies are precomputed once
+// here so matching (on every key press) never allocates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowRule {
+    pub process: String,
+    pub title_contains: String,
+    pub(crate) process_norm: String,
+    pub(crate) title_norm: String,
+}
+
+impl WindowRule {
+    pub fn new(process: &str, title_contains: &str) -> Self {
+        let process = process.trim().to_string();
+        let title_contains = title_contains.trim().to_string();
+        WindowRule {
+            process_norm: crate::targeting::normalize_process(&process),
+            title_norm: title_contains.to_lowercase(),
+            process,
+            title_contains,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.process.is_empty() && self.title_contains.is_empty()
+    }
+}
+
+// [targeting]: send the keypad's keys only to specific windows, even when
+// they are in the background (see targeting.rs). Off by default, and with
+// no `windows` entries it does nothing either way.
+pub struct TargetingConfig {
+    pub enabled: bool,
+    // false (default): each key goes to ONE target window (the focused one
+    // if it is a target, else the most recently used target). true: every
+    // matching window gets every key (multiboxing).
+    pub broadcast: bool,
+    pub windows: Vec<WindowRule>,
+}
+
+impl TargetingConfig {
+    pub fn disabled() -> Self {
+        TargetingConfig { enabled: false, broadcast: false, windows: Vec::new() }
+    }
+
+    /// True when targeting can change where any key goes at all.
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.windows.is_empty()
+    }
+}
+
+// Limits shared by load.rs and payload.rs, so a hand-edited config.toml and
+// a configui save accept exactly the same thing.
+pub const MAX_TARGET_WINDOWS: usize = 32;
+pub const MAX_TARGET_FIELD_LEN: usize = 260;
+
 pub struct DriverConfig {
     pub analog: AnalogKeymap,
     pub hypershift: HypershiftConfig,
@@ -166,6 +228,7 @@ pub struct DriverConfig {
     // analog loop turns cfg.color's indicator LED on while Hypershift/Layer1
     // is active and off otherwise (see run_driver in main.rs).
     pub layer_indicator: Option<LayerIndicatorConfig>,
+    pub targeting: TargetingConfig,
     // `configui`'s own display language ("en" | "ja"), not read by the driver
     // itself at all — persisted here purely so the browser page remembers
     // the user's choice across restarts instead of resetting every time.
@@ -210,6 +273,7 @@ impl DriverConfig {
             },
             lighting: None,
             layer_indicator: None,
+            targeting: TargetingConfig::disabled(),
             configui: ConfiguiSettings::default(),
         }
     }
