@@ -4,14 +4,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+mod autostart;
 mod config;
 mod configui;
+mod device;
 mod dpad;
 mod emulate;
 mod hypershift;
 mod lighting;
 mod tray;
+mod v2keys;
 mod vkname;
+use device::Model;
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::Console::{FreeConsole, SetConsoleCtrlHandler};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -109,6 +113,17 @@ fn init_log_file() {
         Ok(mut file) => {
             let (tx, rx) = std::sync::mpsc::channel::<String>();
             let _ = LOG_SENDER.set(tx);
+            // A panic on any thread also lands in run.log — in tray mode
+            // there is no console to show it, and a dead background thread
+            // (configui, Interception) would otherwise fail silently.
+            let default_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if let Some(tx) = LOG_SENDER.get() {
+                    let thread = std::thread::current();
+                    let _ = tx.send(format!("PANIC in thread {:?}: {info}", thread.name().unwrap_or("<unnamed>")));
+                }
+                default_hook(info);
+            }));
             std::thread::spawn(move || {
                 use std::io::{Seek, Write};
                 // `tray` mode is meant to run for days at a time, and every
@@ -145,12 +160,23 @@ fn init_log_file() {
 // #[macro_export] (rather than relying on textual scoping) so config/'s
 // submodules / configui.rs can use them too via `crate::{println, eprintln}`
 // regardless of where `mod config;` etc. appear relative to these definitions.
+//
+// The console write deliberately IGNORES errors (writeln! + `let _`), unlike
+// std::println!/eprintln!, which panic when the write fails. The log file is
+// the real output; the console is a convenience that may not exist at all
+// (tray mode), and a logging call must never be able to kill the thread that
+// made it. That exact crash happened in tray mode (2026-11-27): configui's
+// first eprintln! failed, panicked, and took its whole server thread down —
+// see detach_console_for_tray_mode.
 #[macro_export]
 macro_rules! println {
-    () => {{ std::println!(); }};
+    () => {{ $crate::println!(""); }};
     ($($arg:tt)*) => {{
         let s = format!($($arg)*);
-        std::println!("{s}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout(), "{s}");
+        }
         if let Some(tx) = $crate::LOG_SENDER.get() {
             let _ = tx.send(s);
         }
@@ -158,10 +184,13 @@ macro_rules! println {
 }
 #[macro_export]
 macro_rules! eprintln {
-    () => {{ std::eprintln!(); }};
+    () => {{ $crate::eprintln!(""); }};
     ($($arg:tt)*) => {{
         let s = format!($($arg)*);
-        std::eprintln!("{s}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "{s}");
+        }
         if let Some(tx) = $crate::LOG_SENDER.get() {
             let _ = tx.send(s);
         }
@@ -189,8 +218,9 @@ fn set_cfg(new_cfg: config::DriverConfig) {
     *CONFIG.write().unwrap() = Some(Arc::new(new_cfg));
 }
 
-const VID: u16 = 0x1532;
-const PID: u16 = 0x0244;
+// VID/PIDs of the supported models live in device.rs (Model::Pro = 0x0244,
+// Model::V2 = 0x022B); everything below that is analog-specific (report ID,
+// hysteresis, analog_device_infos) applies to the Tartarus Pro only.
 
 // Interface 1 / endpoint 0x82 emits this report ID for the 20 analog keys.
 // Reverse-engineered via USBPcap capture on 2026-07-18 (docs/reference/logs/capture.pcap):
@@ -301,13 +331,13 @@ const LAYER2_TEST_KEYMAP: [VIRTUAL_KEY; NUM_KEYS] = [
 ];
 
 // Set by console_ctrl_handler (Ctrl+C, Ctrl+Break, console window closed,
-// logoff, or shutdown) so the main analog-read loop can notice and exit its
+// logoff, or shutdown) so the main driver loop can notice and exit its
 // own way — running the existing "force-release any key still logically
 // held" cleanup at the bottom of main() — instead of Windows just killing
 // the process outright, which would skip that cleanup and could leave a key
-// stuck down on the OS. The loop's sleep granularity (500us) means this is
-// noticed almost immediately, well within the few seconds Windows grants a
-// console handler to actually exit.
+// stuck down on the OS. The loop's sleep granularity (500us on the Pro, 2ms
+// on the V2) means this is noticed almost immediately, well within the few
+// seconds Windows grants a console handler to actually exit.
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> BOOL {
@@ -470,9 +500,12 @@ pub(crate) fn process_key_depths(
 // process if this comes back empty — fine for the driver's fail-fast CLI
 // startup) and configui's try_open_analog_devices (which must fail soft
 // instead, since it runs inside the long-lived config web server).
+// Deliberately PID_PRO only, whatever model is active: the analog stream
+// exists only on the Pro, and the V2's readable collections (consumer/
+// system/vendor) must never be mistaken for one.
 pub(crate) fn analog_device_infos(api: &HidApi) -> Vec<hidapi::DeviceInfo> {
     api.device_list()
-        .filter(|d| d.vendor_id() == VID && d.product_id() == PID)
+        .filter(|d| d.vendor_id() == device::VID && d.product_id() == device::PID_PRO)
         .filter(|d| !(d.usage_page() == 0x0001 && (d.usage() == 0x0002 || d.usage() == 0x0006)))
         .cloned()
         .collect()
@@ -484,7 +517,8 @@ fn open_analog_devices(api: &HidApi) -> Vec<(i32, hidapi::HidDevice)> {
     if infos.is_empty() {
         eprintln!(
             "Tartarus Pro (VID {:#06x} / PID {:#06x}) not found. Is it plugged in?",
-            VID, PID
+            device::VID,
+            device::PID_PRO
         );
         std::process::exit(1);
     }
@@ -519,15 +553,23 @@ fn open_analog_devices(api: &HidApi) -> Vec<(i32, hidapi::HidDevice)> {
     devices
 }
 
-fn open_razer_control_device(api: &HidApi) -> Option<hidapi::HidDevice> {
+// The Razer control channel (razer_report feature reports: unlock, lighting,
+// layer indicator). Same interface (MI_02) and usage (page 0x0001 / usage
+// 0x0002) on the Pro and the V2, so only the PID differs — callers pass the
+// model's PID explicitly so a command meant for one model can never reach
+// the other.
+fn open_razer_control_device(api: &HidApi, pid: u16) -> Option<hidapi::HidDevice> {
     let info = api
         .device_list()
-        .find(|d| d.vendor_id() == VID && d.product_id() == PID && d.usage_page() == 0x0001 && d.usage() == 0x0002)?
+        .find(|d| {
+            d.vendor_id() == device::VID && d.product_id() == pid && d.usage_page() == 0x0001 && d.usage() == 0x0002
+        })?
         .clone();
     match info.open_device(api) {
         Ok(d) => Some(d),
         Err(e) => {
-            eprintln!("[razer] Interface 2 (Razer Control Device) open failed: {e}");
+            let name = Model::from_pid(pid).map_or("Tartarus", Model::name);
+            eprintln!("[razer] {name} Interface 2 (Razer Control Device) open failed: {e}");
             None
         }
     }
@@ -603,41 +645,110 @@ fn main() {
         }
     }
 
-    run_driver(run_forever, duration_secs);
+    let api = HidApi::new().expect("hidapi init failed");
+    let model = detect_model_or_exit(&api);
+    run_driver(&api, model, run_forever, duration_secs);
 }
 
 // `tray` subcommand: a background, console-window-free mode with a system
 // tray icon instead (see tray.rs). Detaches the console (best-effort —
 // there may not even be one, e.g. if launched from a shortcut) so this
 // doesn't leave a window open, starts configui's web server so the tray
-// menu's "設定を開く" always has something to point the browser at, spawns
+// menu's "Open settings" always has something to point the browser at, spawns
 // the tray icon itself, then runs the exact same driver loop as the normal
-// path — indefinitely, stopped by the tray menu's "終了" (or Ctrl+C, on the
-// off chance a console is still attached after all).
+// path — indefinitely, stopped by the tray menu's "Quit" (or Ctrl+C, on the
+// off chance a console is still attached after all). The model is detected
+// FIRST, before either thread is spawned, so both already see
+// device::active() (see detect_model_or_exit).
 fn run_tray_mode() {
-    unsafe {
-        let _ = FreeConsole();
-    }
+    detach_console_for_tray_mode();
+
+    let api = HidApi::new().expect("hidapi init failed");
+    let model = detect_model_or_exit(&api);
 
     std::thread::spawn(configui::run_configui_server);
     tray::spawn_tray_icon_thread();
 
-    run_driver(true, 0);
+    run_driver(&api, model, true, 0);
 }
 
-// The actual analog-key-read + hysteresis + SendInput driver loop, shared by
-// the normal (console) invocation and `tray` mode. `duration_secs` is
-// ignored when `run_forever` is true.
-fn run_driver(run_forever: bool, duration_secs: u64) {
-    let api = HidApi::new().expect("hidapi init failed");
+// Detaches the console (tray mode has no window), then points stdout/stderr
+// at NUL. Why the second step (found 2026-11-27): FreeConsole closes the
+// console handles but leaves their old VALUES as the process's std handles,
+// and Windows recycles closed handle values — so a handle opened later (a
+// socket, a HID device, ...) can end up with the same number, and every
+// console write would then go to THAT object instead. In practice the first
+// eprintln! in tray mode (configui rejecting a request from another origin)
+// failed that way, panicked inside std::eprintln!, and killed the configui
+// server thread, leaving the settings page down until a restart. Rust's
+// stdio looks the std handle up on every write, so redirecting here covers
+// every later print. logs/run.log remains the real output.
+fn detach_console_for_tray_mode() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    unsafe {
+        let _ = FreeConsole();
+        if let Ok(nul) = std::fs::OpenOptions::new().write(true).open("NUL") {
+            // Leaked on purpose: it backs both std handles for the rest of
+            // the process's life.
+            let nul = HANDLE(nul.into_raw_handle());
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, nul);
+            let _ = SetStdHandle(STD_ERROR_HANDLE, nul);
+        }
+    }
+}
 
+// Picks which supported Tartarus this run drives (device::detect: the Pro if
+// somehow both are plugged in) and publishes it with device::set_active
+// BEFORE any other thread exists — lighting.rs picks the indicator-LED
+// transaction id from device::active(), and configui/tray read it for
+// display, so none of them may ever observe "not yet detected" while the
+// driver is running. No supported device -> a clear error naming both
+// models, then exit(1), the same fail-fast startup as before.
+fn detect_model_or_exit(api: &HidApi) -> Model {
+    let Some(model) = device::detect(api) else {
+        let supported: Vec<String> = Model::ALL
+            .iter()
+            .map(|m| format!("{}: VID {:#06x} / PID {:#06x}", m.name(), device::VID, m.pid()))
+            .collect();
+        eprintln!(
+            "No supported Razer Tartarus found ({}). Is it plugged in?",
+            supported.join(", ")
+        );
+        std::process::exit(1);
+    };
+    device::set_active(model);
+    println!(
+        "Detected Razer {} (VID {:#06x} / PID {:#06x}).",
+        model.name(),
+        device::VID,
+        model.pid()
+    );
+    model
+}
+
+// The actual driver loop, shared by the normal (console) invocation and
+// `tray` mode. On the Tartarus Pro: analog-key-read + hysteresis +
+// SendInput. On the Tartarus V2 there is nothing to read here (its keys are
+// remapped on the Interception thread — dpad.rs/v2keys.rs), so the same loop
+// just keeps the config hot-reload, the layer-indicator LED and the
+// Ctrl+C/tray shutdown + cleanup running. `duration_secs` is ignored when
+// `run_forever` is true.
+fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64) {
     // Reverse-engineered 2026-07-18 (see try_razer_mode / docs/research_internal.md
     // §2): the device only streams analog reports on Interface 1
     // after Interface 2 (Razer Control Device) is told to enter "device mode 3"
     // via this class-0x00/cmd-0x04 feature report. Synapse sends this at
     // startup and mode 0 on exit; this is the *entire* lock/unlock mechanism —
     // no Synapse process needs to be running, we just need to send this once.
-    let devices = open_analog_devices(&api);
+    // Tartarus V2: no analog stream exists, so no analog interface is opened
+    // (and no unlock is sent — see below).
+    let devices = if model.has_analog_keys() {
+        open_analog_devices(api)
+    } else {
+        Vec::new()
+    };
 
     // Phase 4: load config.toml (or built-in placeholder defaults) once,
     // before either the Hypershift hook thread or the Interception thread
@@ -654,13 +765,20 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
     // Kept open (not just a local inside this block) for the lifetime of the
     // function: the layer-indicator LED (below) needs to send a command on
     // every Hypershift press/release, using this same Interface 2 handle.
-    let ctrl = open_razer_control_device(&api);
+    // Opened for both models (lighting + layer indicator); only the PID
+    // differs (see open_razer_control_device).
+    let ctrl = open_razer_control_device(api, model.pid());
     match &ctrl {
         Some(ctrl) => {
-            let cmd = build_razer_cmd(0x01, 0x00, 0x04, &[0x03, 0x00]);
-            match ctrl.send_feature_report(&cmd) {
-                Ok(()) => println!("Sent device-mode-3 unlock command to Interface 2."),
-                Err(e) => eprintln!("WARNING: failed to send unlock command: {e} (analog data may not flow)"),
+            // Pro only. The V2 has no analog stream to unlock (its device
+            // mode already reads back as 0x00/normal) and must never be sent
+            // this command.
+            if model.needs_streaming_unlock() {
+                let cmd = build_razer_cmd(0x01, 0x00, 0x04, &[0x03, 0x00]);
+                match ctrl.send_feature_report(&cmd) {
+                    Ok(()) => println!("Sent device-mode-3 unlock command to Interface 2."),
+                    Err(e) => eprintln!("WARNING: failed to send unlock command: {e} (analog data may not flow)"),
+                }
             }
             if let Some(lighting_cfg) = &cfg().lighting {
                 lighting::apply(ctrl, lighting_cfg);
@@ -671,31 +789,59 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
                 lighting::set_layer_indicator(ctrl, &indicator.color, false);
             }
         }
-        None => eprintln!("WARNING: Interface 2 (Razer Control Device) not found; analog data may not flow."),
+        None if model.needs_streaming_unlock() => {
+            eprintln!("WARNING: Interface 2 (Razer Control Device) not found; analog data may not flow.")
+        }
+        None => eprintln!(
+            "WARNING: the {}'s Razer control interface (MI_02) was not found or could not be opened; \
+             lighting and the layer indicator LED are unavailable (key remapping is unaffected).",
+            model.name()
+        ),
     }
 
-    if run_forever {
-        println!(
-            "Opened {} HID interface(s). Running until Ctrl+C — press keys on the Tartarus Pro now.",
-            devices.len()
-        );
+    if model.has_analog_keys() {
+        if run_forever {
+            println!(
+                "Opened {} HID interface(s). Running until Ctrl+C — press keys on the Tartarus Pro now.",
+                devices.len()
+            );
+        } else {
+            println!(
+                "Opened {} HID interface(s). Running for {duration_secs}s — press keys on the Tartarus Pro now.",
+                devices.len()
+            );
+        }
     } else {
+        let how_long = if run_forever {
+            "until Ctrl+C".to_string()
+        } else {
+            format!("for {duration_secs}s")
+        };
         println!(
-            "Opened {} HID interface(s). Running for {duration_secs}s — press keys on the Tartarus Pro now.",
-            devices.len()
+            "{}: digital keys, no analog stream to open — its keys are remapped through the \
+             Interception driver. Running {how_long} — press keys on the Tartarus V2 now.",
+            model.name()
         );
     }
+
+    // One time base for every `[t=...]` key log line (the Pro's analog loop
+    // below and v2keys.rs on the Interception thread), set before that
+    // thread exists.
+    let start = Instant::now();
+    v2keys::set_epoch(start);
 
     // D-pad / wheel / middle-click remap via the Interception kernel driver
     // (see the module doc comment in dpad.rs for the full design, and
-    // README.md "既知の制約" for driver install steps). Phase 3 (docs/DESIGN.md
+    // README.md "Known limitation / extra setup step" for driver install steps). Phase 3 (docs/DESIGN.md
     // §6②) Hypershift trigger detection now lives INSIDE this too (as of
     // 2026-07-21 — see handle_interception_keyboard in dpad.rs): the old
     // unconditional hook-based approach blocked Alt on every keyboard, not
     // just the Tartarus's, breaking real Alt+Tab while the driver ran.
     // dpad::run_interception_thread only falls back to
     // hypershift::spawn_hypershift_hook_thread() itself, internally, if
-    // Interception isn't installed/running.
+    // Interception isn't installed/running. On the Tartarus V2 this thread
+    // is also what remaps the 20 main keys (v2keys.rs) — without
+    // Interception they type their onboard defaults (dpad.rs warns loudly).
     dpad::spawn_interception_thread();
 
     // NOTE: reading these HidDevice handles from a *different* thread than the
@@ -708,11 +854,20 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
     // was actually sent at press time, so KeyUp (normal, forced-by-layer-exit,
     // or forced-at-shutdown) always releases under the keymap the key was
     // pressed with, even if the layer changed in between.
+    // (Always empty on the V2 — `devices` is — so every use of it below is a
+    // harmless no-op there; the V2's held keys live in v2keys.rs.)
     let mut pressed_vk: [Option<VIRTUAL_KEY>; NUM_KEYS] = [None; NUM_KEYS];
     let mut layer_prev: usize = 0;
-    let start = Instant::now();
     let deadline = Duration::from_secs(duration_secs);
     let mut buf = [0u8; 64];
+    // Pro: 500us, the hardware-verified analog polling cadence. V2: nothing
+    // is polled here at all (reload check, LED, shutdown flag only), so a
+    // slightly longer tick just avoids waking 2000x/s for no reason.
+    let tick = if model.has_analog_keys() {
+        Duration::from_micros(500)
+    } else {
+        Duration::from_millis(2)
+    };
 
     while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) && (run_forever || start.elapsed() < deadline) {
         // v1.0.6 hot-reload: check config.toml's mtime at most once/sec (a
@@ -738,6 +893,10 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
                         // "returned to Default" edge below.
                         force_keyup_on_layer_change(&mut pressed_vk, start);
                         hypershift::CURRENT_LAYER.store(0, Ordering::SeqCst);
+                        // Same reset for any held Tartarus V2 key (after the
+                        // layer reset, so v2keys takes Default as its new
+                        // baseline rather than seeing a return-to-Default).
+                        v2keys::release_all();
                         if let Some(ctrl) = &ctrl {
                             if let Some(lighting_cfg) = &cfg().lighting {
                                 lighting::apply(ctrl, lighting_cfg);
@@ -767,6 +926,16 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
         {
             lighting::set_layer_indicator(ctrl, &indicator.color, layer != 0);
         }
+        // Belt and braces for the Tartarus V2: the Interception thread
+        // already pushes every Hyper Shift edge to v2keys itself (dpad.rs),
+        // but any layer change this loop notices is pushed too, so a change
+        // from any other source still releases held V2 keys promptly.
+        // v2keys reads the layer itself under its own lock (never this
+        // possibly-stale `layer`), so this can't fake a transition; with no
+        // V2 key held (always, on a Pro) it does nothing.
+        if layer != layer_prev {
+            v2keys::sync_layer();
+        }
         // Force-send KeyUp for every key still logically down, but ONLY on
         // the transition back to Default (from any other layer) — NOT on
         // every transition. This matches the original, hardware-verified
@@ -795,7 +964,7 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
                 process_key_depths(&depths, layer, &mut pressed_vk, start);
             }
         }
-        std::thread::sleep(Duration::from_micros(500));
+        std::thread::sleep(tick);
     }
 
     // Safety: force-release any key still held when the loop ends so we
@@ -806,6 +975,10 @@ fn run_driver(run_forever: bool, duration_secs: u64) {
         }
     }
     dpad::release_held_dpad_test_keys();
+    // Tartarus V2 keys too. shutdown() (not just release_all()) also makes
+    // v2keys ignore any key pressed in the last moments before the process
+    // exits, which would otherwise be sent down and never released.
+    v2keys::shutdown();
 
     println!("Done.");
 }

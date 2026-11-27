@@ -22,6 +22,11 @@ use tiny_http::{Header, Method, Response, Server};
 
 const PORT: u16 = 7878;
 const ASSET_HTML: &str = include_str!("../assets/configui.html");
+// The app icon, served as the page's favicon (same design as the tray/.exe
+// icon build.rs embeds): SVG for modern browsers, .ico as the fallback
+// and for browsers that request /favicon.ico on their own.
+const FAVICON_SVG: &str = include_str!("../assets/icon.svg");
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 
 // Body of GET /api/key-options — the two categories configui.html's key
 // picker offers (v1.0.5). Split at the source (vkname::key_names_grouped())
@@ -31,6 +36,34 @@ const ASSET_HTML: &str = include_str!("../assets/configui.html");
 struct KeyOptions {
     basic: Vec<String>,
     media: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DeviceInfo {
+    model: Option<&'static str>,
+    name: Option<&'static str>,
+    has_analog: bool,
+}
+
+// The model the running driver detected (tray mode, same process), else a
+// fresh hidapi enumeration (standalone `configui`).
+fn current_device_info() -> DeviceInfo {
+    device_info(crate::device::active().or_else(crate::device::detect_now))
+}
+
+fn device_info(model: Option<crate::device::Model>) -> DeviceInfo {
+    match model {
+        Some(m) => DeviceInfo {
+            model: Some(m.id()),
+            name: Some(m.name()),
+            has_analog: m.has_analog_keys(),
+        },
+        None => DeviceInfo {
+            model: None,
+            name: None,
+            has_analog: false,
+        },
+    }
 }
 
 // The real payload is at most a few hundred bytes (30ish short key names as
@@ -197,6 +230,12 @@ struct LanguagePayload {
     language: String,
 }
 
+// POST /api/autostart body: the Startup panel's "Start with Windows" box.
+#[derive(Deserialize)]
+struct AutostartPayload {
+    enabled: bool,
+}
+
 // Uses main.rs's shared analog_device_infos() filter, but never calls
 // std::process::exit on failure — that's fine for the normal driver's
 // fail-fast CLI startup, but this runs inside the long-lived configui web
@@ -225,17 +264,26 @@ fn run_calibration_thread() {
         }
     };
 
+    if !crate::device::active().or_else(|| crate::device::detect(&api)).is_some_and(|m| m.has_analog_keys()) {
+        eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro.");
+        CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
+        return;
+    }
+
     // Best-effort device-mode-3 unlock, in case the main driver isn't
     // already running and nothing else has sent it this session. Harmless
     // to resend if it has (idempotent, confirmed on real hardware).
-    if let Some(ctrl) = crate::open_razer_control_device(&api) {
+    // Explicitly the Pro's PID (not "whatever is detected"): the guard above
+    // already established a Pro is present, and the device-mode-3 unlock
+    // must never be sent to a Tartarus V2 (see device.rs).
+    if let Some(ctrl) = crate::open_razer_control_device(&api, crate::device::PID_PRO) {
         let cmd = crate::build_razer_cmd(0x01, 0x00, 0x04, &[0x03, 0x00]);
         let _ = ctrl.send_feature_report(&cmd);
     }
 
     let devices = try_open_analog_devices(&api);
     if devices.is_empty() {
-        eprintln!("[calibration] WARNING: Tartarus Pro not found, or no interfaces could be opened.");
+        eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro (analog stream interface could not be opened).");
         CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
         return;
     }
@@ -263,13 +311,13 @@ pub fn run_configui_server() {
         Ok(s) => s,
         Err(e) => {
             eprintln!(
-                "configui: 127.0.0.1:{PORT} でローカルサーバーを起動できませんでした: {e} \
-                 (他のプロセスがこのポートを使用中の可能性があります)"
+                "configui: could not start the local server on 127.0.0.1:{PORT}: {e} \
+                 (another process may already be using this port)"
             );
             return;
         }
     };
-    println!("configui: ブラウザで http://127.0.0.1:{PORT}/ を開いてください (終了はCtrl+C)");
+    println!("configui: open http://127.0.0.1:{PORT}/ in your browser (Ctrl+C to stop)");
 
     for request in server.incoming_requests() {
         handle_request(request);
@@ -279,7 +327,7 @@ pub fn run_configui_server() {
 fn handle_request(request: tiny_http::Request) {
     if !request_origin_is_trusted(&request) {
         eprintln!(
-            "configui: 信頼できないHost/Originからのリクエストを拒否しました \
+            "configui: rejected a request from an untrusted Host/Origin \
              (Host={:?}, Origin={:?})",
             find_header(&request, "Host"),
             find_header(&request, "Origin")
@@ -298,6 +346,18 @@ fn handle_request(request: tiny_http::Request) {
             Response::from_string(ASSET_HTML)
                 .with_header(header("Content-Type", "text/html; charset=utf-8")),
         ),
+        (Method::Get, "/favicon.svg") => request.respond(
+            Response::from_string(FAVICON_SVG).with_header(header("Content-Type", "image/svg+xml")),
+        ),
+        (Method::Get, "/favicon.ico") => request.respond(
+            Response::from_data(FAVICON_ICO).with_header(header("Content-Type", "image/x-icon")),
+        ),
+        (Method::Get, "/api/device") => {
+            let info = current_device_info();
+            let json = serde_json::to_string(&info)
+                .unwrap_or_else(|_| "{\"model\":null,\"name\":null,\"has_analog\":false}".to_string());
+            request.respond(json_response(json, 200))
+        }
         (Method::Get, "/api/key-options") => {
             let (basic, media) = key_names_grouped();
             let json = serde_json::to_string(&KeyOptions { basic, media })
@@ -305,10 +365,18 @@ fn handle_request(request: tiny_http::Request) {
             request.respond(json_response(json, 200))
         }
         (Method::Post, "/api/calibration/start") => {
-            if CALIBRATION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                std::thread::spawn(run_calibration_thread);
+            if !current_device_info().has_analog {
+                eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro.");
+                request.respond(json_response(
+                    "{\"ok\":false,\"error\":\"live calibration is only available on the Tartarus Pro\"}".to_string(),
+                    400,
+                ))
+            } else {
+                if CALIBRATION_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    std::thread::spawn(run_calibration_thread);
+                }
+                request.respond(json_response("{\"ok\":true}".to_string(), 200))
             }
-            request.respond(json_response("{\"ok\":true}".to_string(), 200))
         }
         (Method::Post, "/api/calibration/stop") => {
             CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
@@ -338,9 +406,10 @@ fn handle_request(request: tiny_http::Request) {
                     request,
                     payload.validate_and_save(),
                     Some(
-                        "configui: config.toml を更新しました。動作中の tartarus_driver は約1秒以内に自動で新しい割り当てを反映します。",
+                        "configui: config.toml updated. A running tartarus_driver picks up the new settings \
+                         automatically within about a second.",
                     ),
-                    "保存エラー",
+                    "save error",
                 ),
                 Err(e) => respond_invalid_json(request, e),
             }
@@ -352,8 +421,41 @@ fn handle_request(request: tiny_http::Request) {
                     let cfg: DriverConfig = crate::config::load();
                     let mut payload = ConfigPayload::from_driver_config(&cfg);
                     payload.language = lang.language;
-                    respond_after_save(request, payload.validate_and_save(), None, "言語設定の保存エラー")
+                    respond_after_save(request, payload.validate_and_save(), None, "language setting save error")
                 }
+                Err(e) => respond_invalid_json(request, e),
+            }
+        }
+        // "Start with Windows" (Startup panel). Applied immediately — it lives
+        // in the registry, not config.toml, so it is independent of Save. Like
+        // every POST here, it only gets this far past request_origin_is_trusted,
+        // so another website can't toggle it via the user's browser.
+        (Method::Get, "/api/autostart") => {
+            let json = serde_json::to_string(&crate::autostart::status())
+                .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string());
+            request.respond(json_response(json, 200))
+        }
+        (Method::Post, "/api/autostart") => {
+            let Ok((body, request)) = read_body_or_reject(request) else { return };
+            match serde_json::from_str::<AutostartPayload>(&body) {
+                Ok(payload) => match crate::autostart::set(payload.enabled) {
+                    Ok(()) => {
+                        let status = crate::autostart::status();
+                        println!(
+                            "configui: Start with Windows turned {} ({}).",
+                            if payload.enabled { "on" } else { "off" },
+                            status.this_command
+                        );
+                        request.respond(json_response(
+                            serde_json::json!({ "ok": true, "status": status }).to_string(),
+                            200,
+                        ))
+                    }
+                    Err(e) => {
+                        eprintln!("configui: Start with Windows change failed: {e}");
+                        request.respond(json_response(serde_json::json!({ "ok": false, "error": e }).to_string(), 400))
+                    }
+                },
                 Err(e) => respond_invalid_json(request, e),
             }
         }
@@ -367,6 +469,28 @@ fn handle_request(request: tiny_http::Request) {
 // request rather than crashing the server loop.
 fn respond_ignore_error(result: std::io::Result<()>) {
     if let Err(e) = result {
-        eprintln!("configui: レスポンス送信に失敗しました(クライアント切断など): {e}");
+        eprintln!("configui: failed to send a response (client disconnected?): {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::Model;
+
+    #[test]
+    fn device_info_serializes_expected_json_for_pro_v2_and_none() {
+        assert_eq!(
+            serde_json::to_string(&device_info(Some(Model::Pro))).unwrap(),
+            r#"{"model":"pro","name":"Tartarus Pro","has_analog":true}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&device_info(Some(Model::V2))).unwrap(),
+            r#"{"model":"v2","name":"Tartarus V2","has_analog":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&device_info(None)).unwrap(),
+            r#"{"model":null,"name":null,"has_analog":false}"#
+        );
     }
 }

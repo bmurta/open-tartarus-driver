@@ -1,4 +1,4 @@
-# Razer Tartarus Pro — Reverse-Engineering Notes
+# Razer Tartarus Pro / V2 — Reverse-Engineering Notes
 
 **[English](#english)** | **[日本語](#japanese)**
 
@@ -7,7 +7,7 @@
 <a name="english"></a>
 ## English
 
-This is a write-up of the protocol reverse-engineering behind `tartarus_driver` — how the Razer Tartarus Pro's analog keys, RGB lighting, and profile-indicator LEDs were figured out with no official documentation, and a separate investigation into why this driver's input doesn't work in anti-cheat-protected games like Apex Legends. It's shared in case it's useful to anyone else working with this device, or a similar Razer analog-input product, or just curious how a project like this comes together. See `README.md`/`USAGE.md` for how to actually use the driver.
+This is a write-up of the protocol reverse-engineering behind `tartarus_driver` — how the Razer Tartarus Pro's analog keys, RGB lighting, and profile-indicator LEDs were figured out with no official documentation, a separate investigation into why this driver's input doesn't work in anti-cheat-protected games like Apex Legends, and the hardware verification of the Razer Tartarus V2. It's shared in case it's useful to anyone else working with these devices, or a similar Razer keypad/analog-input product, or just curious how a project like this comes together. See `README.md`/`USAGE.md` for how to actually use the driver.
 
 ### Contents
 
@@ -16,12 +16,13 @@ This is a write-up of the protocol reverse-engineering behind `tartarus_driver` 
 3. [RGB lighting protocol](#3-rgb-lighting-protocol)
 4. [Profile indicator LEDs — an open question](#4-profile-indicator-leds--an-open-question)
 5. [Why doesn't this work in Apex Legends?](#5-why-doesnt-this-work-in-apex-legends)
+6. [Tartarus V2](#6-tartarus-v2)
 
 ---
 
 ### 1. Device basics and HID interfaces
 
-VID `0x1532` / PID `0x0244` identifies a Razer Tartarus Pro. (Watch out: the Tartarus V2 is `0x0217` and the original Tartarus is `0x010B` — easy to mix up if you're searching for prior art.)
+VID `0x1532` / PID `0x0244` identifies a Razer Tartarus Pro. (Watch out: the Tartarus V2 is `0x022B`, the Tartarus Chroma is `0x0208`, and the original Tartarus is `0x0201`, per OpenRazer's `driver/razerkbd_driver.h` — easy to mix up if you're searching for prior art.)
 
 There's essentially no official protocol documentation, and OpenRazer — the most complete open-source Razer driver project — only implements lighting for this device, not the analog key data itself. Its Report Descriptor is recorded as unavailable in several of its own GitHub issues. Getting anywhere required capturing and manually decoding raw USB traffic.
 
@@ -110,10 +111,68 @@ None of the three approaches we're aware of (`SendInput` keystrokes, a ViGEmBus 
 
 ---
 
+### 6. Tartarus V2
+
+The Razer Tartarus V2 (VID `0x1532` / PID `0x022B`) shares the exact same physical layout as the Tartarus Pro (keys 01–19, thumb key 20, Hyperesponse thumb button, 8-way D-pad, scroll wheel), but uses digital mecha-membrane keys rather than analog optical switches.
+
+#### Read-only hardware probe (2026-11-27, firmware v1.0)
+
+A read-only probe of a real Tartarus V2 (firmware v1.0, tested 2026-11-27) confirmed the following HID topology and control-channel behavior:
+
+| Interface / Collection | Usage Page / Usage | Purpose |
+|---|---|---|
+| `MI_00` | `0x01` / `0x06` | Boot keyboard |
+| `MI_01` `Col01` | `0x01` / `0x06` | Keyboard |
+| `MI_01` `Col02` | `0x0C` / `0x01` | Consumer control |
+| `MI_01` `Col03` | `0x01` / `0x80` | System control |
+| `MI_01` `Col04` / `Col05` | `0x01` / `0x00` | Vendor collections |
+| `MI_02` | `0x01` / `0x02` | Razer control channel (same interface number and usage as on the Tartarus Pro) |
+
+Key verified facts from the probe:
+
+- **Control channel (`MI_02`)**: Standard `razer_report` firmware queries (`command_class = 0x00`, `command_id = 0x81`) answer with status `0x02` (OK) **only** on `MI_02`, accepting transaction IDs `0xFF`, `0x1F`, and `0x3F` alike. Every `MI_00` and `MI_01` collection rejects the report. Because `MI_02` has the exact same interface number and usage (`0x0001`/`0x0002`) as on the Pro, the existing control-device lookup works unchanged.
+- **Profile / keymap indicator LEDs**: Unlike the Pro (where the side LEDs never lit), the 3 side keymap/profile LEDs (`command_class = 0x03`, `command_id = 0x80`, LED IDs `0x0C`/`0x0D`/`0x0E`) are present and readable on the V2 (blue was on during the probe).
+- **Extended-matrix RGB lighting**: Extended-matrix get-brightness (`command_class = 0x0F`, `command_id = 0x84`) answers for both LED ID `0x00` and `0x05` (returning `0xFF`), and get-effect reports spectrum (`0x03`). This confirms the Pro's `command_class = 0x0F` lighting commands apply to the V2 as-is.
+- **Device mode**: Device mode reads back as `0x00` (normal mode). Because the V2 has no analog stream, no device-mode `0x03` streaming unlock is needed or sent.
+- **Input stack**: No Razer filter driver sits on the V2's input stack when Synapse is not active — it runs on standard Windows `kbdhid` / `mouhid`. Keys can arrive through **either** of the two keyboard collections (`MI_00` or `MI_01` `Col01`).
+
+#### Onboard default key table
+
+With Synapse closed, the V2 acts as a standard HID keyboard sending these onboard default keys:
+
+| Physical input | Onboard default key |
+|---|---|
+| `key01` – `key05` | `1`, `2`, `3`, `4`, `5` |
+| `key06` – `key10` | `Tab`, `Q`, `W`, `E`, `R` |
+| `key11` – `key15` | `CapsLock`, `A`, `S`, `D`, `F` |
+| `key16` – `key19` | `Shift`, `Z`, `X`, `C` |
+| `key20` (thumb key) | `Space` |
+| Hyperesponse thumb button | `Alt` |
+| 8-way D-pad | Arrow keys (`Up`, `Down`, `Left`, `Right`) |
+
+#### Comparison with OpenRazer
+
+Cross-referencing OpenRazer's `driver/razerkbd_driver.c` against our hardware probe:
+
+- `USB_DEVICE_ID_RAZER_TARTARUS_V2` (`0x022B`) and `USB_DEVICE_ID_RAZER_TARTARUS_PRO` (`0x0244`) are handled as separate cases in `razerkbd_driver.c`.
+- Both models use extended-matrix (`command_class = 0x0F`) lighting commands with `transaction_id = 0x1F`.
+- OpenRazer drives the V2's profile/keymap LEDs (`command_class = 0x03`) with `transaction_id = 0xFF`, whereas it has no profile LED implementation for the Pro.
+- OpenRazer explicitly skips the device-mode write on the Pro because of the firmware reset issue noted in section 2; on the V2 we likewise never send a device-mode write because normal mode (`0x00`) already delivers all key inputs.
+
+#### Why remapping on the V2 requires Interception (and current test status)
+
+On the Tartarus Pro, the 20 main keys arrive as raw 0–255 depth bytes on a dedicated vendor HID stream (Interface 1), so `tartarus_driver` can read them in user mode and emit whatever keystrokes it wants without Windows ever seeing an unmapped keypress. On the Tartarus V2, there is no analog stream — all 20 main keys arrive as ordinary keyboard input through `kbdhid`, identical to the D-pad.
+
+For the exact same reason explained in `README.md`'s "Known limitation" section for the D-pad (Windows' `WH_KEYBOARD_LL` low-level hook always fires before `WM_INPUT` Raw Input, making it structurally impossible in user mode to identify which physical keyboard a keystroke came from before deciding whether to suppress it), suppressing the V2's onboard default keys (`1`–`5`, `Tab`, `Q`, etc.) without interfering with a real keyboard plugged into the same PC requires kernel-level interception via the [Interception](https://github.com/oblitum/Interception) driver.
+
+**Hardware verification status**: The V2 lighting and control-channel facts above were verified directly on a real Tartarus V2. Running the driver against it and reading the device state back afterwards confirmed that the static (exact RGB), spectrum and brightness commands apply, and that the keymap indicator LEDs switch on/off (class `0x03`, cmd `0x00`; every storage/transaction-id variant was accepted with status `0x02`). One real bug surfaced on the way: commands sent back to back (effect, brightness, indicator LED) were each "sent" successfully, yet the device silently dropped the last one while still busy — the same command alone, or after waiting for the previous response, always applied. The driver now waits for each command's response before sending the next (the way OpenRazer's `razer_get_usb_response` does); this may also be why the indicator never lit on the Pro. The V2 key-remap path via Interception is implemented and currently **being tested** on real hardware at the time of writing.
+
+---
+
 <a name="japanese"></a>
 ## 日本語
 
-`tartarus_driver`を作る過程で行った、Razer Tartarus Proのプロトコルリバースエンジニアリングの記録です。公式ドキュメントが一切無い状態から、アナログキー・RGBライティング・プロファイルインジケータLEDの挙動をどう突き止めたか、そして本ドライバの入力がApex Legendsのようなアンチチート導入ゲームでなぜ効かないのかを調べた、別件の調査もまとめています。同じデバイス、あるいは類似のRazerアナログ入力製品を触っている方の参考になれば、また単純に開発の過程に興味がある方に向けて公開します。実際の使い方は`README.md`/`USAGE.md`を参照してください。
+`tartarus_driver`を作る過程で行った、Razer Tartarus ProおよびTartarus V2のプロトコルリバースエンジニアリングの記録です。公式ドキュメントが一切無い状態から、アナログキー・RGBライティング・プロファイルインジケータLEDの挙動をどう突き止めたか、本ドライバの入力がApex Legendsのようなアンチチート導入ゲームでなぜ効かないのかを調べた別件の調査、およびRazer Tartarus V2の実機検証結果をまとめています。同じデバイス、あるいは類似のRazerキーパッド/アナログ入力製品を触っている方の参考になれば、また単純に開発の過程に興味がある方に向けて公開します。実際の使い方は`README.md`/`USAGE.md`を参照してください。
 
 ### 目次
 
@@ -122,12 +181,13 @@ None of the three approaches we're aware of (`SendInput` keystrokes, a ViGEmBus 
 3. [RGBライティングプロトコル](#3-rgbライティングプロトコル)
 4. [プロファイルインジケータLED — 未解決の課題](#4-プロファイルインジケータled--未解決の課題)
 5. [なぜApex Legendsでは動かないのか](#5-なぜapex-legendsでは動かないのか)
+6. [Tartarus V2](#6-tartarus-v2-1)
 
 ---
 
 ### 1. デバイス基本情報とHIDインターフェース
 
-VID `0x1532` / PID `0x0244`がRazer Tartarus Proの識別子です(Tartarus V2は`0x0217`、無印Tartarusは`0x010B`と別PIDなので、前例を探す際は混同注意)。
+VID `0x1532` / PID `0x0244`がRazer Tartarus Proの識別子です(OpenRazerの`driver/razerkbd_driver.h`の通り、Tartarus V2は`0x022B`、Tartarus Chromaは`0x0208`、初代無印Tartarusは`0x0201`とそれぞれ別PIDなので、前例を探す際は混同注意)。
 
 公式のプロトコルドキュメントは実質皆無で、最も充実したオープンソースのRazerドライバであるOpenRazerでさえ、この機種についてはライティング制御のみを実装しており、アナログキーデータ自体は扱っていません。Report Descriptorも複数のOpenRazer自身のissueで「取得不可」と記録されています。結局、生のUSB通信をキャプチャして手作業で解析するしかありませんでした。
 
@@ -213,3 +273,61 @@ Razer自身のSynapseがなぜこれを回避できているのか興味があ�
 自分たちで無理に工夫するのではなく、既存の商用ツールがこの問題をどう扱っているかも確認しました。reWASD — 同種の仮想コントローラー機能を持つ、成熟した商用リマップツール — の公式コミュニティフォーラムには、全く同じ種類のアンチチート認識トラブルについての未解決の報告が継続的に上がっており、専任チームを抱える商用製品でも解決していません。また、ハードウェア変換アダプタ(Cronus Zen、Titan Two等、ソフトウェアドライバを介さずUSBハードウェアレベルでコントローラーになりすます方式)は、2026年3月のApex Legends運営元のポリシー更新により、技術的に検知されるかどうかに関わらず、恒久的かつ異議申し立て不可で明確に禁止されています。
 
 私たちが把握している3つの方式(`SendInput`によるキー入力・ViGEmBus仮想コントローラー・ハードウェアアダプタ)のいずれも、Apex LegendsのようなEAC保護下のゲームに確実かつ安全に入力を通す方法にはなりませんでした。ここからさらに踏み込む(デバイス識別情報を偽装する、署名済みの信頼されたドライバになりすます、等)ことは、正当なリマップツールの範囲を超えてアンチチート回避エンジニアリングに入り込むため、本プロジェクトが追求する方向ではありません。実用上は、本ドライバはValorantをはじめほとんどのゲームで問題なく動作します。Apex Legendsに限っては、プレイ前に本ドライバを終了しておくことをお勧めします。
+
+---
+
+### 6. Tartarus V2
+
+Razer Tartarus V2 (VID `0x1532` / PID `0x022B`) は、Tartarus Proと全く同じ物理配列(キー01〜19、サムキー20、Hyperesponseサムボタン、8方向D-pad、スクロールホイール)を持ちますが、アナログ光学スイッチではなくデジタルのメカメンブレンスイッチを採用しています。
+
+#### 実機の読み取り専用プローブ検証 (2026-11-27、ファームウェア v1.0)
+
+Tartarus V2実機(ファームウェア v1.0、2026-11-27実施)に対する読み取り専用プローブにより、以下のHIDコレクション構成と制御チャンネルの挙動が確認されました:
+
+| インターフェース / コレクション | Usage Page / Usage | 用途 |
+|---|---|---|
+| `MI_00` | `0x01` / `0x06` | ブートキーボード |
+| `MI_01` `Col01` | `0x01` / `0x06` | キーボード |
+| `MI_01` `Col02` | `0x0C` / `0x01` | コンシューマーコントロール (メディアキー等) |
+| `MI_01` `Col03` | `0x01` / `0x80` | システムコントロール |
+| `MI_01` `Col04` / `Col05` | `0x01` / `0x00` | ベンダー定義コレクション |
+| `MI_02` | `0x01` / `0x02` | Razer制御チャンネル (Tartarus Proと同じインターフェース番号・usage) |
+
+実機プローブで確認された事実:
+
+- **制御チャンネル (`MI_02`)**: 標準の`razer_report`ファームウェア照会(`command_class = 0x00`、`command_id = 0x81`)に対しては、`MI_02`**のみ**がステータス`0x02`(OK)を返し、`transaction_id`は`0xFF`・`0x1F`・`0x3F`のいずれも受け付けます。`MI_00`および`MI_01`の各コレクションはすべてこれを拒否します。`MI_02`のインターフェース番号とusage(`0x0001`/`0x0002`)がProと完全に同一であるため、既存のコントロールデバイス検索処理がそのまま機能します。
+- **プロファイル / キーマップインジケータLED**: 側面LEDが一度も点灯しなかったProとは異なり、V2では側面の3つのキーマップ/プロファイルLED(`command_class = 0x03`、`command_id = 0x80`、LED ID `0x0C`/`0x0D`/`0x0E`)が実在し、状態の読み取りが可能でした(プローブ時は青が点灯)。
+- **Extended-matrix RGBライティング**: Extended-matrixの明るさ取得(`command_class = 0x0F`、`command_id = 0x84`)はLED ID `0x00`と`0x05`の両方に対して応答(`0xFF`を返却)し、エフェクト取得はスペクトラム(`0x03`)を返しました。これにより、Pro向けの`command_class = 0x0F`ライティングコマンドがV2にもそのまま適用できることが確認できました。
+- **デバイスモード**: デバイスモードの読み取り値は`0x00`(通常モード)でした。V2にはアナログストリームが存在しないため、デバイスモード`0x03`へのストリーミング有効化コマンドは不要であり、送信もしません。
+- **入力スタック**: Synapseが動いていない状態では、V2の入力スタック上にRazer独自のフィルタドライバは存在せず、標準の`kbdhid` / `mouhid`で動作しています。また、キー入力は2つのキーボードコレクション(`MI_00`または`MI_01` `Col01`)の**どちらからでも**届き得ます。
+
+#### オンボード既定キー一覧
+
+Synapseを終了した状態では、V2は通常のHIDキーボードとして以下のオンボード既定キーを送出します:
+
+| 物理入力 | オンボード既定キー |
+|---|---|
+| `key01` 〜 `key05` | `1`, `2`, `3`, `4`, `5` |
+| `key06` 〜 `key10` | `Tab`, `Q`, `W`, `E`, `R` |
+| `key11` 〜 `key15` | `CapsLock`, `A`, `S`, `D`, `F` |
+| `key16` 〜 `key19` | `Shift`, `Z`, `X`, `C` |
+| `key20` (サムキー) | `Space` |
+| Hyperesponseサムボタン | `Alt` |
+| 8方向D-pad | 矢印キー (`Up`, `Down`, `Left`, `Right`) |
+
+#### OpenRazerとの比較
+
+OpenRazerの`driver/razerkbd_driver.c`と今回の実機プローブ結果を照合すると、以下の通りです:
+
+- `razerkbd_driver.c`内では、`USB_DEVICE_ID_RAZER_TARTARUS_V2` (`0x022B`) と `USB_DEVICE_ID_RAZER_TARTARUS_PRO` (`0x0244`) は別々のcaseとして扱われています。
+- 両機種とも、メイン照明には`transaction_id = 0x1F`を用いたextended-matrix (`command_class = 0x0F`) ライティングコマンドを使用します。
+- OpenRazerはV2のプロファイル/キーマップLED (`command_class = 0x03`) を`transaction_id = 0xFF`で駆動していますが、Pro向けにはプロファイルLEDの実装自体がありません。
+- OpenRazerは2節で触れたファームウェアリセット問題を理由にProへのデバイスモード書き込みをスキップしています。V2についても、通常モード(`0x00`)のままで全キー入力が届くため、本ドライバではデバイスモード書き込みを行いません。
+
+#### なぜV2のキーリマップにInterceptionが必須なのか(および現在の検証状況)
+
+Tartarus Proでは、メインの20キーは専用のベンダーHIDストリーム(Interface 1)上の生の深度バイト(0〜255)として届くため、`tartarus_driver`がユーザーモードでそれを読み取り、Windows側に元のキー入力を一切見せることなく任意のキー入力を送出できます。一方Tartarus V2にはアナログストリームが存在せず、メインの全20キーがD-padと同じく`kbdhid`経由の通常のキーボード入力として届きます。
+
+そのため、`README.md`の「既知の制約」でD-padについて説明しているのと同じ理由(Windowsの低レベルフック`WH_KEYBOARD_LL`は構造上必ずRaw Inputの`WM_INPUT`より先に呼ばれるため、どの物理キーボードからの入力かを判別してから抑止することがユーザーモードAPIだけでは不可能)により、同じPCに接続された実キーボードに干渉せずV2のオンボード既定キー(`1`〜`5`、`Tab`、`Q`など)を抑止してリマップするには、[Interception](https://github.com/oblitum/Interception)ドライバによるカーネルレベルでの捕捉が必須となります。
+
+**実機検証状況**: 上記のV2のライティングおよび制御チャンネルに関する仕様はすべてTartarus V2実機で検証済みです。実際にドライバを動かした後にデバイスの状態を読み戻すことで、単色(RGB値まで一致)・スペクトラム・明るさの各コマンドが反映されること、およびキーマップインジケータLEDのオン/オフ(class `0x03`、cmd `0x00`。ストレージ・transaction_idのどの組み合わせもステータス`0x02`で受理)が切り替わることも確認しました。その過程で実際のバグが1件見つかっています: コマンドを連続で送る(エフェクト→明るさ→インジケータLED)と、どれも送信自体は成功するのに、デバイスが処理中だったために最後の1件が黙って捨てられていました。同じコマンドを単独で送るか、前の応答を待ってから送れば必ず反映されます。現在のドライバは、OpenRazerの`razer_get_usb_response`と同様に、各コマンドの応答を待ってから次を送るようにしています(Proでインジケータが点灯しなかった原因もこれである可能性があります)。Interception経由でのV2キーリマップ経路は実装済みであり、本稿執筆時点で実機でのエンドツーエンド動作を**テスト中**です。

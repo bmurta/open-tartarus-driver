@@ -9,8 +9,28 @@
 
 ### 1. Prerequisites
 
-- Razer Synapse must **not be running**. Right-click its tray icon and quit (its background services can stay running, that's fine). If Synapse is running at the same time, it independently injects its own key bindings for the same input, causing double input.
-- To use D-pad/wheel/middle-click remapping, the [Interception](https://github.com/oblitum/Interception) driver must be installed (one-time). See "Known limitation / extra setup step" in `README.md`. Without it, everything else (analog keys, Hypershift) still works fine.
+- Razer Synapse must **not be running** (on both Tartarus Pro and Tartarus V2). Right-click its tray icon and quit (its background services can stay running, that's fine). If Synapse is running at the same time, it independently injects its own key bindings for the same input, causing double input.
+- The [Interception](https://github.com/oblitum/Interception) driver (one-time setup — see "Known limitation / extra setup step" in `README.md`):
+  - **Tartarus V2**: **REQUIRED**. Without Interception installed (and `interception.dll` placed next to `tartarus_driver.exe`), the driver still starts and lighting works, but it logs a warning and the V2's keys simply type their onboard defaults instead of your remaps.
+  - **Tartarus Pro**: optional, but required to use D-pad/wheel/middle-click remapping and device-aware Hypershift (without it, the analog keys and Hypershift still work, though a real keyboard's Alt+Tab is blocked while running).
+
+### 1.2 Tartarus V2 notes
+
+The driver supports both **Razer Tartarus Pro** (`PID 0x0244`) and **Razer Tartarus V2** (`PID 0x022B`) with the same executable, `config.toml` format, and `configui` page. At startup it auto-detects the connected device (logging `"Detected Razer Tartarus V2"` when a V2 is found).
+
+The Tartarus V2 shares the exact same physical layout as the Pro (keys 01–19, thumb key 20, Hyperesponse thumb button, 8-way D-pad, scroll wheel), with the following hardware and driver differences:
+
+- **Digital keys (no analog depth)**: The V2 uses digital mecha-membrane switches rather than analog optical switches. With Synapse closed, the V2 acts as a standard HID keyboard with onboard default bindings:
+  - `key01`–`key05` = `1` `2` `3` `4` `5`
+  - `key06`–`key10` = `Tab` `Q` `W` `E` `R`
+  - `key11`–`key15` = `CapsLock` `A` `S` `D` `F`
+  - `key16`–`key19` = `Shift` `Z` `X` `C`
+  - `key20` (thumb key) = `Space`, Hyperesponse = `Alt`, D-pad = arrow keys
+- **Interception is required for key remapping**: The driver remaps all 20 keys (across 3 layers with Hyper Shift), the D-pad, scroll wheel, and middle-click by intercepting them with the Interception kernel driver, suppressing the original onboard keystroke and sending the configured one (leaving any real keyboard or mouse untouched). Without Interception, the driver still runs (lighting works, and it logs a warning about Interception), but pressing keys on the V2 just types the onboard defaults above.
+- **No auto-repeat when held**: Held keys on the V2 send a single key-down per physical press with no OS key-repeat flood, matching the Pro's behavior.
+- **No sensitivity / actuation settings**: Because the V2 has no analog depth, actuation thresholds and live calibration do not apply — `configui` hides the sensitivity/calibration panel when a V2 is detected, and `[actuation]` in `config.toml` is ignored.
+- **Lighting and layer indicator LEDs**: Main RGB lighting effects work the same as on the Pro. In addition, the side layer/keymap indicator LEDs are confirmed present and functional on the V2 (whereas they never lit on the Pro).
+- **Synapse and anti-cheat**: Just like on the Pro, Synapse's GUI must be fully closed before running the driver, and the same anti-cheat caveats (section 7) apply equally.
 
 ### 1.5 Folder layout
 
@@ -20,7 +40,7 @@ Everything is resolved relative to wherever `tartarus_driver.exe` itself is — 
 your-folder\
 ├── tartarus_driver.exe    ← the driver
 ├── run-tray.bat           ← double-click for tray mode
-├── interception.dll       ← copy this in yourself (see "Known limitation" in README.md); optional
+├── interception.dll       ← copy this in yourself (see "Known limitation" in README.md); required for V2, optional for Pro
 ├── config.toml            ← optional; created by configui, or copy config.example.toml and edit it
 ├── config.example.toml
 └── logs\
@@ -49,7 +69,7 @@ cargo run --release -- tray
 ```
 
 - The first line printed (and logged) at startup is always `tartarus_driver vX.Y.Z`, so you can confirm which version you're running (e.g. against the Releases page) without checking the exe's properties.
-- On startup, it automatically sends the init command needed to stream analog data without Synapse.
+- On startup, it auto-detects whether a Tartarus Pro or Tartarus V2 is connected (on the Pro, it also sends the init command needed to stream analog data without Synapse).
 - While running, pressing keys logs to stdout (and only to `logs/run.log` in `tray` mode). The actual disk write happens on its own background thread — logging never adds latency to key presses, D-pad/wheel remapping, or Hypershift, no matter how fast you press. `run.log` is also capped at ~5 MiB (it truncates and keeps going rather than growing forever), since `tray` mode is meant to be left running for days.
 - With no arguments, it runs until Ctrl+C or the console window is closed. Unless force-killed (e.g. via Task Manager), any held key is automatically released on shutdown.
 - **Double-clicking the exe from Explorer runs normal mode (no args)**, so a console window stays open — this is expected. To get `tray` mode instead, either run `tartarus_driver.exe tray` from a terminal, or double-click **`run-tray.bat`** (included in the release zip), which does the same thing.
@@ -63,6 +83,7 @@ cargo run --release -- tray
 - Detaches the console window at startup (when possible), so it can run in the background.
 - Also starts configui's web server automatically (no need to launch `configui` separately).
 - Right-click the tray icon for a menu: "Open settings (configui)", a grayed-out "Version: vX.Y.Z" line, "Check for updates (GitHub)", and "Quit". "Open settings" opens the browser where you can edit and save key assignments (applied automatically within about a second, same as normal mode — no restart needed). "Check for updates" just opens the public repo's Releases page in your browser — there's no automatic update check (no background network calls by design). "Quit" performs the same safe shutdown as Ctrl+C (releasing any held key, etc.) before exiting.
+- **Start with Windows**: tick the box in the settings page's **Startup** panel to have the driver start in the tray every time you sign in (untick to stop). It applies immediately (no Save needed), needs no admin rights, and also shows up as "Tartarus Driver" in Task Manager → Startup apps, where you can switch it off too — the settings page notices that. It registers the copy of `tartarus_driver.exe` you are running, so after moving the folder, untick and tick it again.
 - No console output — check `logs/run.log` instead.
 
 #### Debug emulator (`emulate`), no hardware required
@@ -71,7 +92,7 @@ cargo run --release -- tray
 .\tartarus_driver.exe emulate
 ```
 
-Loads `config.toml` exactly like normal mode, but never touches HID, Interception, or the Razer control device — no Tartarus Pro needed at all. Useful for trying out a keymap/actuation change, or just poking at the hysteresis/Hypershift logic, when the device isn't at hand.
+Loads `config.toml` exactly like normal mode, but never touches HID, Interception, or the Razer control device — no Tartarus Pro or V2 needed at all. Useful for trying out a keymap/actuation change, or just poking at the hysteresis/Hypershift logic, when the device isn't at hand.
 
 Type commands and press Enter:
 
@@ -100,7 +121,7 @@ cd tartarus_driver
 cargo run --release -- configui
 ```
 
-Open the URL shown in the console (`http://127.0.0.1:7878/`) in your browser. You'll see pickers for the 20 analog keys (Default/Layer1/Layer2 each), a "Hyper Shift" panel (mode/switch style/layer count/modifier key), the D-pad, the wheel, and middle-click — pick the keys you want and click "Save". Each key picker has a small category dropdown next to it ("Basic" or "Media Control") to narrow the list before picking the actual key.
+Open the URL shown in the console (`http://127.0.0.1:7878/`) in your browser. You'll see pickers for the 20 keys (Default/Layer1/Layer2 each), a "Hyper Shift" panel (mode/switch style/layer count/modifier key), the D-pad, the wheel, and middle-click — pick the keys you want and click "Save". Each key picker has a small category dropdown next to it ("Basic" or "Media Control") to narrow the list before picking the actual key.
 
 The page itself has a language switcher (top right, English/日本語). Switching it re-translates the page immediately and is saved right away (independent of the "Save" button below) — it's remembered the next time you open `configui`, in `config.toml`'s `[configui]` section. Defaults to English.
 
@@ -121,7 +142,9 @@ Copy `config.example.toml` to `config.toml` and edit the values. Valid key names
 
 An unrecognized key name falls back to the built-in default for that one key, with a warning in `logs/run.log` (the driver never crashes over this).
 
-### 4. Adjusting sensitivity (actuation point)
+### 4. Adjusting sensitivity (actuation point) — Tartarus Pro only
+
+> **Tartarus Pro only**: The Tartarus V2 uses digital switches with no analog depth. When a V2 is detected, `configui` hides the sensitivity and live calibration panel, and the `[actuation]` section in `config.toml` is ignored.
 
 Use configui's "Sensitivity" panel, or `config.toml`'s `[actuation]` section, to change the depth at which a key registers as ON (`t_on`) and OFF (`t_off`) — raw 0-255 values, default `t_on=100`/`t_off=80`. `t_off` must be less than `t_on`; a combination that violates this falls back to the built-in defaults for both. This has no effect on responsiveness (it's just a threshold — the cost of the comparison itself doesn't change).
 
@@ -138,7 +161,7 @@ wave_direction = "left"  # left | right, used by wave
 reactive_speed = 2       # 1-4, used by reactive
 ```
 
-With `effect = "none"` (the default, same as omitting the section), the driver never sends any lighting command, leaving the device's current state untouched (whatever effect was last set is stored on the device itself). Any other value gets (re-)sent once every time the driver starts (no effect on responsiveness — it's sent once or twice at startup, unrelated to the key-input main loop).
+With `effect = "none"` (the default, same as omitting the section), the driver never sends any lighting command, leaving the device's current state untouched (whatever effect was last set is stored on the device itself). Any other value gets (re-)sent once every time the driver starts (no effect on responsiveness — it's sent once or twice at startup, unrelated to the key-input main loop). Lighting effects work identically on both the Tartarus Pro and Tartarus V2.
 
 **Hardware verification status (2026-07-21)**: `off`/`static`/`spectrum` visually confirmed. `breathing`/`wave`/`reactive` use the same command shape so likely work, but aren't individually confirmed yet. If it doesn't light up as expected, check for a `Lighting: ...` line in `logs/run.log`, and whether `WARNING: failed to send lighting ...` appears. Per-key individual color control is not implemented.
 
@@ -162,7 +185,7 @@ While a non-Default layer is active, Alt itself is never sent to the OS (the but
 
 **Fixed 2026-07-21**: this Alt detection used to be implemented with a `WH_KEYBOARD_LL` hook that couldn't tell which keyboard an Alt press came from, so a real keyboard's Alt (Alt+Tab, Alt+F4, etc.) also stopped reaching the OS while the driver ran. It's now unified with the same Interception-based device-aware handling used for the D-pad — **only the Tartarus's own Alt (Hyper Response) is affected; a real keyboard's Alt+Tab etc. is untouched** (confirmed on real hardware).
 
-**Known limitation (only when Interception isn't installed)**: if the Interception driver isn't available, the driver automatically falls back to the old `WH_KEYBOARD_LL` hook. In that case device discrimination isn't possible, so the "real keyboard's Alt gets blocked too" limitation returns (look for `falling back to the hook-based Hypershift detection` in the startup log). If there's no reason not to, installing Interception (see `README.md`) is recommended.
+**Known limitation (only when Interception isn't installed)**: if the Interception driver isn't available, the driver automatically falls back to the old `WH_KEYBOARD_LL` hook on the Pro (on the V2, Interception is required for key remapping as well). In that case device discrimination isn't possible, so the "real keyboard's Alt gets blocked too" limitation returns (look for `falling back to the hook-based Hypershift detection` in the startup log). If there's no reason not to, installing Interception (see `README.md`) is recommended.
 
 ### 7. Anti-cheat-protected games
 
@@ -172,13 +195,14 @@ Some games ignore this driver's input entirely, or refuse to launch while it's r
 
 | Symptom | Check |
 |---|---|
-| Analog keys do nothing | Confirm Synapse's GUI is really closed (`Get-Process \| Where ProcessName -match 'Razer\|Synapse'` should show no GUI-looking process). Unplugging/replugging the device can also help |
-| Analog keys work in Notepad/most apps but not in one specific game | Likely that game's anti-cheat blocking synthetic input — see section 7 above. Not fixable from this driver's side |
+| Analog keys do nothing (Pro) | Confirm Synapse's GUI is really closed (`Get-Process \| Where ProcessName -match 'Razer\|Synapse'` should show no GUI-looking process). Unplugging/replugging the device can also help |
+| V2 keys type `1`/`2`/`3`/`Tab`/`Q`… instead of my remaps | Interception is not installed or `interception.dll` is missing next to `tartarus_driver.exe`; check `logs/run.log` for a `WARNING` mentioning Interception, and follow the setup steps in `README.md`'s "Known limitation / extra setup step" |
+| Keys work in Notepad/most apps but not in one specific game | Likely that game's anti-cheat blocking synthetic input — see section 7 above. Not fixable from this driver's side |
 | D-pad/wheel still act as native arrow keys/scroll too (double input) | Check the startup log for `WARNING: interception.dll could not be loaded` or `Interception::new() returned None`. The former usually means the kernel driver is installed but `interception.dll` itself wasn't copied next to `tartarus_driver.exe` (step 4 in README's "Known limitation") — this is easy to miss since the kernel driver install alone doesn't produce any error, just this fallback |
 | Saved in `configui` but nothing changed | Wait ~1s — the running driver picks up `config.toml` changes automatically. Check `logs/run.log` for `config.toml reloaded` (or a `WARNING: ... keeping the previous settings` if the file has a syntax error) |
 | No tray icon in `tray` mode | Check `logs/run.log` for `[tray] WARNING: ...` (window class registration / window creation / icon add failure). Right after an Explorer restart, try relaunching `tray` |
 | Some keys in `config.toml` stay at their default | Check `logs/run.log` for `WARNING: config.toml [...] is not a recognized key name`. See section 3 above for valid key names |
-| A real keyboard/mouse started behaving oddly | Interception/the hook only ever targets the Tartarus Pro's hardware ID (VID 0x1532/PID 0x0244) — fail-open by design. If this still happens, it's a bug; please save `logs/run.log` for investigation |
+| A real keyboard/mouse started behaving oddly | Interception/the hook only ever targets the Tartarus Pro or V2's hardware ID (VID `0x1532` / PID `0x0244` or `0x022B`) — fail-open by design. If this still happens, it's a bug; please save `logs/run.log` for investigation |
 | Lighting was configured but nothing changes | Check `logs/run.log` for a `Lighting: effect set to "..."` line (if missing, `[lighting]`'s `effect` is still `"none"`, or the config wasn't loaded). A `WARNING: failed to send lighting ...` means the HID write itself failed |
 
 ---
@@ -188,8 +212,28 @@ Some games ignore this driver's input entirely, or refuse to launch while it's r
 
 ### 1. 前提条件
 
-- Razer Synapseは**起動していないこと**。タスクトレイのアイコンを右クリックして終了しておく(バックグラウンドサービス自体は残っていて問題ない)。同時に動いていると、Synapse自身も同じ入力に対して独自のキー割り当てを注入するため、二重入力になる。
-- 十字キー・ホイール・ホイールクリックのリマップを使うには、[Interception](https://github.com/oblitum/Interception)ドライバのインストールが必要(1回だけ)。手順は`README.md`の「既知の制約 / セットアップ追加手順」を参照。未インストールでも、それ以外の機能(アナログキー・Hypershift)は問題なく動く。
+- Razer Synapseは**起動していないこと**(Tartarus Pro / Tartarus V2共通)。タスクトレイのアイコンを右クリックして終了しておく(バックグラウンドサービス自体は残っていて問題ない)。同時に動いていると、Synapse自身も同じ入力に対して独自のキー割り当てを注入するため、二重入力になる。
+- [Interception](https://github.com/oblitum/Interception)ドライバのセットアップ(初回のみ。手順は`README.md`の「既知の制約 / セットアップ追加手順」を参照):
+  - **Tartarus V2**: **必須**。Interceptionがインストールされていない(または`interception.dll`が`tartarus_driver.exe`の隣に置かれていない)場合、ドライバ自体は起動しライティングも動くが、ログに警告が出力され、V2のキーを押してもリマップされず本体の初期割り当てがそのまま入力される。
+  - **Tartarus Pro**: 任意。ただし十字キー・ホイール・ホイールクリックのリマップと、デバイス判別付きのHypershiftを使うには必要(未インストールでもアナログキーとHypershift自体は動くが、動作中は実キーボードのAlt+Tabがブロックされる)。
+
+### 1.2 Tartarus V2 についての補足
+
+本ドライバは、同じ実行ファイル・同じ`config.toml`形式・同じ`configui`画面で **Razer Tartarus Pro** (`PID 0x0244`) と **Razer Tartarus V2** (`PID 0x022B`) の両方に対応する。起動時に接続されている機種を自動検出し、V2が見つかった場合はログに `"Detected Razer Tartarus V2"` と記録される。
+
+Tartarus V2はProと全く同じ物理配列(キー01〜19、サムキー20、Hyperesponseサムボタン、8方向D-pad、スクロールホイール)を持つが、ハードウェア仕様およびドライバの動作に以下の違いがある:
+
+- **デジタルキー(アナログ深度なし)**: V2はアナログ光学スイッチではなく、デジタルのメカメンブレンスイッチを採用している。Synapseを終了した状態では、V2は通常のHIDキーボードとして振る舞い、オンボードの既定キーを送出する:
+  - `key01`〜`key05` = `1` `2` `3` `4` `5`
+  - `key06`〜`key10` = `Tab` `Q` `W` `E` `R`
+  - `key11`〜`key15` = `CapsLock` `A` `S` `D` `F`
+  - `key16`〜`key19` = `Shift` `Z` `X` `C`
+  - `key20`(サムキー) = `Space`、Hyperesponse = `Alt`、D-pad = 矢印キー
+- **キーリマップにはInterceptionが必須**: ドライバはInterceptionカーネルドライバでこれらを捕捉し、元のオンボードキー入力を抑止した上で設定されたキーを送出することで、全20キー(3レイヤー・ハイパーシフト対応)・D-pad・ホイール・中クリックをリマップする(同時に接続された実キーボードやマウスには影響しない)。Interceptionが無い場合でもドライバは起動しライティングは動作する(Interceptionに関する警告がログに出る)が、V2のキーを押すと上記のオンボード既定キーがそのまま入力される。
+- **長押し時のオートリピート抑止**: V2でキーを押しっぱなしにした場合も、OSのキーリピートによる連打にはならず、Proと同じく1回の押下につき1回のキーダウンのみが送信される。
+- **感度(アクチュエーションポイント)設定なし**: V2にはアナログ深度が存在しないため、感度設定やライブキャリブレーションは対象外となる。V2検出時は`configui`の感度/キャリブレーションパネルが非表示になり、`config.toml`の`[actuation]`セクションは無視される。
+- **ライティングとレイヤーインジケータLED**: メインのRGBライティングエフェクトはProと同様に動作する。さらに、側面のレイヤー(キーマップ)インジケータLEDはV2実機で存在・点灯が確認されている(Proでは点灯しなかった部分)。
+- **Synapseとアンチチート**: Proと同様、起動前にSynapseのGUIを完全終了しておく必要があり、アンチチートに関する制約(7節)も同様に適用される。
 
 ### 1.5 フォルダ構成
 
@@ -199,7 +243,7 @@ Some games ignore this driver's input entirely, or refuse to launch while it's r
 好きなフォルダ\
 ├── tartarus_driver.exe    ← 本体
 ├── run-tray.bat           ← ダブルクリックでtrayモード起動
-├── interception.dll       ← 手動でコピーする(README.mdの「既知の制約」参照)。任意
+├── interception.dll       ← 手動でコピーする(README.mdの「既知の制約」参照)。V2では必須、Proでは任意
 ├── config.toml            ← 任意。configuiで作成するか、config.example.tomlをコピーして編集
 ├── config.example.toml
 └── logs\
@@ -228,7 +272,7 @@ cargo run --release -- tray
 ```
 
 - 起動時に最初に表示・記録される行は必ず`tartarus_driver vX.Y.Z`なので、exeのプロパティを確認しなくても、今動いているバージョンをReleasesページと照合できる。
-- 起動直後に、Synapseなしでアナログデータを流すための初期化コマンドを自動送信する。
+- 起動時にTartarus ProとTartarus V2のどちらが接続されているかを自動判別する(Proの場合は、Synapseなしでアナログデータを流すための初期化コマンドも自動送信する)。
 - 実行中はキーを押すとログが標準出力(`tray`モードでは`logs/run.log`のみ)に出る。実際のディスク書き込みは専用のバックグラウンドスレッドで行われるため、どれだけ速くキーを押しても、キー入力・十字キー/ホイールのリマップ・Hypershiftの反応速度にログ処理が影響することはない。`run.log`自体も約5MiBで頭出しして書き続ける仕組み(無限に肥大化しない)なので、`tray`モードで何日も動かし続けても問題ない。
 - 引数なしの場合はCtrl+Cを押すか、コンソール窓を閉じるまで動き続ける。強制終了(タスクマネージャーでの「タスクの終了」など)でない限り、終了時に押しっぱなしのキーがあれば自動的に離す処理が入る。
 - **エクスプローラーからexeをダブルクリックすると、引数なしの通常モードで起動する**ため、コンソール窓が出たままになるのは正常な動作。`tray`モードにしたい場合は、ターミナルから`tartarus_driver.exe tray`を実行するか、リリースzipに同梱されている**`run-tray.bat`**をダブルクリックする(同じ動作をする)。
@@ -241,7 +285,8 @@ cargo run --release -- tray
 
 - 起動時にコンソール窓を自動的に切り離す(可能な場合)ので、バックグラウンドで動かせる。
 - 同時に`configui`のWebサーバーも自動で起動している(別途`configui`を起動する必要はない)。
-- タスクトレイのアイコンを右クリックすると「設定を開く (configui)」「バージョン: vX.Y.Z」(グレー表示、クリック不可)「アップデートを確認 (GitHub)」「終了」のメニューが出る。「設定を開く」でブラウザが開き、そのままキー割り当てを編集・保存できる(通常起動時と同様、約1秒以内に自動反映される。再起動不要)。「アップデートを確認」は公開リポジトリのReleasesページをブラウザで開くだけで、自動での更新チェックは行わない(バックグラウンドでの通信は一切しない設計)。「終了」を選ぶと、Ctrl+Cと同じ安全な終了処理(押しっぱなしキーの解放など)を行ってから終了する。
+- タスクトレイのアイコンを右クリックすると「Open settings (configui)」「Version: vX.Y.Z」(グレー表示、クリック不可)「Check for updates (GitHub)」「Quit」のメニューが出る(メニューは英語表記)。「Open settings」でブラウザが開き、そのままキー割り当てを編集・保存できる(通常起動時と同様、約1秒以内に自動反映される。再起動不要)。「Check for updates」は公開リポジトリのReleasesページをブラウザで開くだけで、自動での更新チェックは行わない(バックグラウンドでの通信は一切しない設計)。「Quit」を選ぶと、Ctrl+Cと同じ安全な終了処理(押しっぱなしキーの解放など)を行ってから終了する。
+- **Windows起動時の自動開始**: 設定画面の**スタートアップ**パネルのチェックを入れると、サインインのたびにタスクトレイで自動起動する(外すと停止)。変更は即座に反映され(保存ボタン不要)、管理者権限も不要。タスクマネージャー → スタートアップ アプリにも「Tartarus Driver」として表示され、そちらからもオフにできる(設定画面はその状態も反映する)。登録されるのは今動いている`tartarus_driver.exe`なので、フォルダを移動した場合はチェックを外して入れ直すこと。
 - ログはコンソールに出ないため`logs/run.log`を確認する。
 
 #### デバッグ用エミュレータ (`emulate`)、実機不要
@@ -250,7 +295,7 @@ cargo run --release -- tray
 .\tartarus_driver.exe emulate
 ```
 
-通常モードと同じく`config.toml`を読み込むが、HID・Interception・Razerコントロールデバイスには一切触れない — Tartarus Proが手元になくても動く。キーマップ/感度設定を変えて試したいときや、ヒステリシス・Hypershiftのロジックだけ触って確認したいときに使う。
+通常モードと同じく`config.toml`を読み込むが、HID・Interception・Razerコントロールデバイスには一切触れない — Tartarus ProやV2が手元になくても動く。キーマップ/感度設定を変えて試したいときや、ヒステリシス・Hypershiftのロジックだけ触って確認したいときに使う。
 
 コマンドを入力してEnter:
 
@@ -279,7 +324,7 @@ cd tartarus_driver
 cargo run --release -- configui
 ```
 
-コンソールに表示されるURL(`http://127.0.0.1:7878/`)をブラウザで開く。20個のアナログキー(通常レイヤー・Layer1・Layer2それぞれ)、「ハイパーシフト」パネル(モード・切替方式・レイヤー数・修飾キー)、十字キー、ホイール、ホイールクリックのピッカーが並んでいるので、割り当てたいキーを選んで「保存」を押す。各キーピッカーには「基本」「メディア操作」のカテゴリ選択が付いており、先にカテゴリを絞ってから実際のキーを選べる。
+コンソールに表示されるURL(`http://127.0.0.1:7878/`)をブラウザで開く。20個のキー(通常レイヤー・Layer1・Layer2それぞれ)、「ハイパーシフト」パネル(モード・切替方式・レイヤー数・修飾キー)、十字キー、ホイール、ホイールクリックのピッカーが並んでいるので、割り当てたいキーを選んで「保存」を押す。各キーピッカーには「基本」「メディア操作」のカテゴリ選択が付いており、先にカテゴリを絞ってから実際のキーを選べる。
 
 ページ右上に言語切り替え(English/日本語)がある。切り替えるとその場でページ全体が翻訳され、即座に保存される(下の「保存」ボタンとは独立)。次回`configui`を開いたときも覚えている(`config.toml`の`[configui]`セクションに記録)。既定は英語。
 
@@ -300,7 +345,9 @@ cargo run --release -- configui
 
 存在しないキー名を書いた場合、そのキーだけビルトインの既定値にフォールバックし、`logs/run.log`に警告が出る(ドライバが落ちることはない)。
 
-### 4. 感度(アクチュエーションポイント)を変える
+### 4. 感度(アクチュエーションポイント)を変える — Tartarus Proのみ
+
+> **Tartarus Pro専用**: Tartarus V2はデジタルスイッチでありアナログ深度を持たないため、V2検出時は`configui`の感度・ライブキャリブレーションパネルは非表示となり、`config.toml`の`[actuation]`セクションは無視される。
 
 `configui`の「感度」パネル、または`config.toml`の`[actuation]`セクションで、キーがONと判定される深さ(`t_on`)とOFFと判定される深さ(`t_off`)を変更できる(0-255の生値、既定は`t_on=100`/`t_off=80`)。`t_off`は`t_on`より小さい値にする必要があり、この制約に違反する組み合わせは両方ともビルトインの既定値にフォールバックする。反応速度には影響しない(この設定は「どのくらい押し込んだら反応するか」のしきい値であり、判定処理自体の負荷は変わらない)。
 
@@ -317,7 +364,7 @@ wave_direction = "left"  # left | right、waveで使用
 reactive_speed = 2       # 1-4、reactiveで使用
 ```
 
-`effect = "none"`(既定・セクション省略時も同じ)の場合、ドライバはライティングコマンドを一切送信せず、デバイス側の現在の状態(前回設定した効果は本体に保存されている)をそのまま維持する。それ以外を指定すると、ドライバ起動時に毎回そのコマンドを送信する(反応速度への影響なし — 起動時に1〜2回送るだけで、キー入力のメインループとは無関係)。
+`effect = "none"`(既定・セクション省略時も同じ)の場合、ドライバはライティングコマンドを一切送信せず、デバイス側の現在の状態(前回設定した効果は本体に保存されている)をそのまま維持する。それ以外を指定すると、ドライバ起動時に毎回そのコマンドを送信する(反応速度への影響なし — 起動時に1〜2回送るだけで、キー入力のメインループとは無関係)。ライティングエフェクトはTartarus ProとTartarus V2のどちらでも同様に動作する。
 
 **実機検証状況(2026-07-21)**: `off`/`static`/`spectrum`は目視確認済み。`breathing`/`wave`/`reactive`は同じコマンド形状のため動作する可能性が高いが未個別確認。期待通りに光らない場合は`logs/run.log`の`Lighting: ...`行、および`WARNING: failed to send lighting ...`が出ていないか確認。per-key単位で1キーずつ違う色を指定する機能は未実装。
 
@@ -341,7 +388,7 @@ reactive_speed = 2       # 1-4、reactiveで使用
 
 **2026-07-21修正**: 以前はこのAlt検知がソースデバイスを判別しない`WH_KEYBOARD_LL`フックで実装されていたため、`tartarus_driver`が動いている間は実キーボードのAlt(Alt+Tab、Alt+F4等)も一緒にOSに届かなくなる問題があった。現在はD-pad同様Interception経由のデバイス判別処理に統一されており、**Tartarus本体のAlt(Hyper Response)だけが対象になる。実キーボードのAlt+Tab等は影響を受けない**(実機確認済み)。
 
-**既知の制約(Interception未インストール時のみ)**: Interceptionドライバが利用できない場合に限り、旧`WH_KEYBOARD_LL`フックへ自動的にフォールバックする。この場合はデバイス判別ができないため、上記の「実キーボードのAltも道連れでブロックされる」制約が復活する(起動時ログに`falling back to the hook-based Hypershift detection`と出ていれば該当)。Interceptionを未インストールのままにする理由がなければ、`README.md`の手順でインストールしておくことを推奨。
+**既知の制約(Interception未インストール時のみ)**: Interceptionドライバが利用できない場合に限り、Proでは旧`WH_KEYBOARD_LL`フックへ自動的にフォールバックする(V2ではキーリマップ自体にもInterceptionが必須)。この場合はデバイス判別ができないため、上記の「実キーボードのAltも道連れでブロックされる」制約が復活する(起動時ログに`falling back to the hook-based Hypershift detection`と出ていれば該当)。Interceptionを未インストールのままにする理由がなければ、`README.md`の手順でインストールしておくことを推奨。
 
 ### 7. アンチチート導入済みのゲームについて
 
@@ -351,12 +398,13 @@ reactive_speed = 2       # 1-4、reactiveで使用
 
 | 症状 | 確認すること |
 |---|---|
-| アナログキーが何も反応しない | Synapseのタスクトレイアイコンが本当に閉じているか確認(`Get-Process \| Where ProcessName -match 'Razer\|Synapse'`でGUIプロセスが出ないこと)。デバイスの抜き差しも有効な場合がある |
+| アナログキーが何も反応しない(Pro) | Synapseのタスクトレイアイコンが本当に閉じているか確認(`Get-Process \| Where ProcessName -match 'Razer\|Synapse'`でGUIプロセスが出ないこと)。デバイスの抜き差しも有効な場合がある |
+| V2のキーがリマップされず`1`/`2`/`3`/`Tab`/`Q`…のまま入力される | Interceptionがインストールされていないか、`interception.dll`が`tartarus_driver.exe`の隣に置かれていない。`logs/run.log`にInterceptionに関する`WARNING`が出ていないか確認し、`README.md`の「既知の制約 / セットアップ追加手順」に従ってセットアップする |
 | メモ帳など大抵のアプリでは動くが特定のゲームだけ反応しない | そのゲームのアンチチートが合成入力をブロックしている可能性が高い — 上記7を参照。本ドライバ側での解決策は無い |
 | 十字キー/ホイールが元の矢印キー・スクロールとしても動いてしまう(二重入力) | 起動時ログに`WARNING: interception.dll could not be loaded`または`Interception::new() returned None`と出ていないか確認。前者は多くの場合、カーネルドライバは入っているが`interception.dll`自体が`tartarus_driver.exe`と同じフォルダにコピーされていない状態(README「既知の制約」の手順4)。カーネルドライバのインストールだけではエラーが出ないため見落としやすい |
 | `configui`で保存したのに反映されない | 約1秒待つ — 動作中のドライバは`config.toml`の変更を自動で拾う。`logs/run.log`に`config.toml reloaded`(構文エラーがある場合は`WARNING: ... keeping the previous settings`)が出ているか確認 |
 | `tray`モードでタスクトレイにアイコンが出ない | `logs/run.log`に`[tray] WARNING: ...`が出ていないか確認(ウィンドウクラス登録・ウィンドウ作成・アイコン追加のいずれかの失敗)。Explorerの再起動直後などは再度`tray`を起動し直す |
 | `config.toml`の一部のキーだけ既定値のままになる | `logs/run.log`に`WARNING: config.toml [...] は認識できないキー名です`が出ていないか確認。使えるキー名の一覧は本ファイルの3節を参照 |
-| 実キーボード/実マウスの動きが変になった | Interception/フックはTartarus Pro(VID 0x1532/PID 0x0244)のハードウェアID一致だけを対象にしている(fail-open設計)。それでも問題が起きた場合はバグなので、`logs/run.log`を保存して調査する |
+| 実キーボード/実マウスの動きが変になった | Interception/フックはTartarus ProまたはV2(VID `0x1532` / PID `0x0244` または `0x022B`)のハードウェアID一致だけを対象にしている(fail-open設計)。それでも問題が起きた場合はバグなので、`logs/run.log`を保存して調査する |
 | ライティングを設定したのに光り方が変わらない | `logs/run.log`に`Lighting: effect set to "..."`が出ているか確認(出ていなければ`[lighting]`の`effect`が`"none"`のまま、または設定が読み込まれていない)。`WARNING: failed to send lighting ...`が出ていればHID書き込み自体が失敗している |
 

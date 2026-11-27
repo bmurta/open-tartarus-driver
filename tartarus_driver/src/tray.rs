@@ -6,15 +6,20 @@
 // that can receive the taskbar callback message and TrackPopupMenu needs a
 // window to anchor the popup to.
 //
-// Menu: "設定を開く" opens the configui web page (assumed already running —
+// Menu: "Open settings" opens the configui web page (assumed already running —
 // see run_tray_mode in main.rs, which starts it on its own thread before this
-// one) in the default browser; a disabled "バージョン: vX.Y.Z" line for at-a-
-// glance version info; "アップデートを確認" opens the public repo's Releases
+// one) in the default browser; a disabled "Version: vX.Y.Z" line for at-a-
+// glance version info; "Check for updates" opens the public repo's Releases
 // page (no auto-update check of any kind — this project makes no background
 // network calls on its own, by design; it's just a shortcut to the URL);
-// "終了" sets the same SHUTDOWN_REQUESTED flag the console Ctrl handler uses,
-// so the main analog-read loop exits through its normal cleanup path (force-
-// releasing any held key) exactly the same way either shutdown trigger would.
+// "Quit" sets the same SHUTDOWN_REQUESTED flag the console Ctrl handler uses,
+// so the main driver loop exits through its normal cleanup path (force-
+// releasing any held key — analog, D-pad, or Tartarus V2) exactly the same
+// way either shutdown trigger would.
+//
+// The tooltip names the detected model ("Tartarus Driver (Tartarus V2)"):
+// run_tray_mode detects it and calls device::set_active before this thread
+// is spawned, so device::active() is already set here.
 
 use crate::{eprintln, println, SHUTDOWN_REQUESTED};
 use std::sync::atomic::Ordering;
@@ -28,9 +33,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassExW,
-    SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION, MF_DISABLED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_DISABLED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
@@ -64,7 +70,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 IDM_OPEN_SETTINGS => open_settings_page(),
                 IDM_CHECK_UPDATES => open_releases_page(),
                 IDM_QUIT => {
-                    println!("[tray] \"終了\"が選択されました。シャットダウンします。");
+                    println!("[tray] \"Quit\" selected — shutting down.");
                     SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
                     unsafe {
                         let _ = DestroyWindow(hwnd);
@@ -96,17 +102,17 @@ fn show_context_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_SETTINGS, w!("設定を開く (configui)"));
-        let version_label = to_wide(&format!("バージョン: v{}", crate::VERSION));
+        let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_SETTINGS, w!("Open settings (configui)"));
+        let version_label = to_wide(&format!("Version: v{}", crate::VERSION));
         let _ = AppendMenuW(
             menu,
             MF_STRING | MF_GRAYED | MF_DISABLED,
             IDM_VERSION,
             PCWSTR(version_label.as_ptr()),
         );
-        let _ = AppendMenuW(menu, MF_STRING, IDM_CHECK_UPDATES, w!("アップデートを確認 (GitHub)"));
+        let _ = AppendMenuW(menu, MF_STRING, IDM_CHECK_UPDATES, w!("Check for updates (GitHub)"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, IDM_QUIT, w!("終了"));
+        let _ = AppendMenuW(menu, MF_STRING, IDM_QUIT, w!("Quit"));
         let mut point = Default::default();
         let _ = GetCursorPos(&mut point);
         // Undocumented-but-required Win32 gotcha for tray-icon popup menus:
@@ -177,7 +183,25 @@ pub fn spawn_tray_icon_thread() {
             }
         };
 
-        let icon: HICON = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        // The app icon build.rs embeds (resource ID 1), loaded at the
+        // shell's small-icon size so the tray gets the pixel-aligned 16/20/24/
+        // 32 px frame from assets/icon.ico instead of a rescaled one. Falls
+        // back to Windows' stock application icon if it can't be loaded.
+        let icon: HICON = LoadImageW(
+            hinstance,
+            // MAKEINTRESOURCEW(1): an integer resource ID passed in the
+            // pointer slot, never dereferenced as an address.
+            PCWSTR(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        )
+        .map(|h| HICON(h.0))
+        .unwrap_or_else(|e| {
+            eprintln!("[tray] WARNING: failed to load the app icon ({e}); using the default icon.");
+            LoadIconW(None, IDI_APPLICATION).unwrap_or_default()
+        });
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -187,15 +211,22 @@ pub fn spawn_tray_icon_thread() {
             hIcon: icon,
             ..Default::default()
         };
-        let tip: Vec<u16> = "Tartarus Driver\0".encode_utf16().collect();
-        for (dst, src) in nid.szTip.iter_mut().zip(tip.iter()) {
+        let tip_text = match crate::device::active() {
+            Some(model) => format!("Tartarus Driver ({})", model.name()),
+            None => "Tartarus Driver".to_string(),
+        };
+        let tip = to_wide(&tip_text);
+        // szTip is a fixed 128-wchar buffer: copy at most len-1 so the
+        // default-zeroed last slot always stays the terminating NUL.
+        let max = nid.szTip.len() - 1;
+        for (dst, src) in nid.szTip.iter_mut().take(max).zip(tip.iter()) {
             *dst = *src;
         }
 
         if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
             eprintln!("[tray] WARNING: failed to add tray icon.");
         } else {
-            println!("[tray] トレイアイコンを表示しました。右クリックでメニュー(設定を開く / 終了)。");
+            println!("[tray] Tray icon shown. Right-click it for the menu (Open settings / Quit).");
         }
 
         let mut msg = MSG::default();

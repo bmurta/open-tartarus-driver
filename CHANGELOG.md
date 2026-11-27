@@ -7,6 +7,17 @@
 <a name="english"></a>
 ## English
 
+### Unreleased
+
+- **Added**: Razer Tartarus V2 (`PID 0x022B`) support alongside the Razer Tartarus Pro (`PID 0x0244`). Unlike the analog Tartarus Pro, the V2's 20 main keys (`key01`–`key20`) are digital and emit standard HID keyboard keystrokes (`1`–`5`, `Tab`/`Q`/`W`/`E`/`R`, `CapsLock`/`A`/`S`/`D`/`F`, `Shift`/`Z`/`X`/`C`, thumb `Space`), so the driver intercepts and remaps them through the Interception kernel driver — **Interception is required on the V2** (still optional on the Pro). Held keys send one key-down per physical press (no auto-repeat), matching the Pro. Both models share the exact same `config.toml` format and `configui` web page (`[keys.*]`, `[hypershift]`, `[dpad]`, `[wheel]`, `[middle_click]`, `[lighting]`, and `[layer_indicator]` all work identically); on the V2, `[actuation]` is ignored and `configui` hides the analog sensitivity / live calibration panel. The 3 side layer-indicator LEDs (`[layer_indicator]`) are confirmed present and working on the V2 (driven with transaction ID `0xFF`). Tartarus Pro behavior is completely unchanged.
+- **Fixed**: lighting commands (effect, brightness, layer indicator LED) are now sent one at a time, waiting for the device to confirm each one. Previously they were sent back to back, and the device could silently drop one while still busy with the previous — found on a real Tartarus V2, where the layer indicator LED command was ignored whenever `[lighting]` was also configured. A command the device rejects now logs a real `WARNING` instead of a false success line.
+- **Fixed**: holding the Hyper Response thumb button no longer acts like repeated presses. Windows auto-repeats the held button (it's an Alt key to Windows), and every repeat used to count as a new press — in `switch_style = "toggle"` mode, holding it for about a second cycled through the layers. Only real press/release edges count now (found during Tartarus V2 hardware testing; affects the Pro the same way).
+- **Changed**: English is now the main language everywhere outside the docs' Japanese sections: the tray menu ("Open settings (configui)", "Version: vX.Y.Z", "Check for updates (GitHub)", "Quit"), all console/log messages, and the error messages `configui` shows when a save is rejected. `configui`'s Japanese page translation is still available from its language switcher.
+- **Added**: an app icon — a dark keypad tile with a lit key and thumb pad. It's the tray icon (replacing Windows' generic application icon), the icon Explorer/Start Menu show for `tartarus_driver.exe` and its shortcuts, and `configui`'s browser-tab favicon. Source: `tartarus_driver/assets/icon.ico` / `icon.svg`, regenerated with `assets/make_icon.py`.
+- **Added**: a **Start with Windows** switch in `configui`'s new Startup panel. It applies immediately, uses the per-user Windows sign-in startup list (no admin rights), shows up as "Tartarus Driver" in Task Manager → Startup apps, and reflects it if you switch it off there. The `.exe` now also carries version info ("Tartarus Driver" + version), which is the name Windows shows there and in the file's Properties.
+- **Fixed**: in `tray` mode, `configui`'s settings page could go down until the next restart. Tray mode detaches from its console, but the process kept the old (closed) console handle numbers as its output handles. Windows reuses closed handle numbers, so a later log write could hit an unrelated handle, fail and crash the thread that wrote it (first seen when the page refused a request from another website). Output now goes to `NUL` in tray mode, logging can no longer crash a thread, and any crash is written to `logs/run.log`.
+- **Fixed (docs)**: corrected the Tartarus V2 USB Product ID in `research.md` (`0x022B`, not `0x0217`).
+
 ### v1.0.7
 
 - **Fixed**: mapping a key to `LSHIFT`/`RSHIFT`/`LCTRL`/`RCTRL`/`LALT`/`RALT` could be misread by games that read raw scan codes instead of virtual-key codes — confirmed on real hardware: `LSHIFT` arrived in Valorant as `RSHIFT`, and `RSHIFT` didn't register at all. These six keys now send the correct hardware scan code explicitly instead of relying on Windows' own (unreliable, for this specific left/right pair) translation. Every other key is unaffected.
@@ -59,6 +70,17 @@ Initial public release.
 
 <a name="japanese"></a>
 ## 日本語
+
+### Unreleased
+
+- **追加**: Razer Tartarus Pro(`PID 0x0244`)に加えて、Razer Tartarus V2(`PID 0x022B`)をサポート。アナログスイッチ搭載のProと異なり、V2の20個のメインキー(`key01`〜`key20`)は通常のHIDキーボード入力(`1`〜`5`、`Tab`/`Q`/`W`/`E`/`R`、`CapsLock`/`A`/`S`/`D`/`F`、`Shift`/`Z`/`X`/`C`、サムキー=`Space`)を送出するデジタルキーであるため、カーネルドライバInterception経由で捕捉・リマップを行う(**V2ではInterceptionの導入が必須**、Proでは従来通り任意)。長押し時はProと同様に物理押下1回につきKeyDownを1回だけ送信する(オートリピートなし)。設定ファイル(`config.toml`)の形式およびブラウザ設定画面(`configui`)は両モデル共通で、`[keys.*]`・`[hypershift]`・`[dpad]`・`[wheel]`・`[middle_click]`・`[lighting]`・`[layer_indicator]`がすべて同じように動作する。V2接続時は`[actuation]`が無視され、`configui`の感度設定・ライブキャリブレーションパネルは非表示になる。また、側面の3つのレイヤーインジケータLED(`[layer_indicator]`)がV2実機で存在・動作することを確認し、トランザクションID `0xFF`で駆動に対応した。Tartarus Proでの挙動は一切変更なし。
+- **修正**: ライティング系コマンド(エフェクト・明るさ・レイヤーインジケータLED)を、デバイスの応答を1件ずつ確認しながら送信するようにした。従来は連続で送りっぱなしにしていたため、デバイスが前のコマンドを処理中だと次のコマンドが黙って捨てられることがあった(Tartarus V2実機で発見: `[lighting]`も設定していると、レイヤーインジケータLEDのコマンドが無視されていた)。デバイスに拒否されたコマンドは、誤った成功ログではなく正しく`WARNING`として記録されるようになった。
+- **修正**: Hyper Responseサムボタンを押しっぱなしにしたとき、連打扱いされなくなった。Windowsは押しっぱなしのボタン(Windowsから見るとAltキー)をオートリピートするが、従来はそのリピートを毎回新しい押下として扱っていたため、`switch_style = "toggle"`では1秒ほど押し続けるだけでレイヤーが次々切り替わっていた。現在は実際の押下/解放のみを扱う(Tartarus V2の実機テスト中に発見。Proでも同様に発生していた)。
+- **変更**: ドキュメントの日本語セクション以外は、英語を主言語に統一した: タスクトレイのメニュー(「Open settings (configui)」「Version: vX.Y.Z」「Check for updates (GitHub)」「Quit」)、コンソール/ログの全メッセージ、`configui`で保存が拒否されたときのエラーメッセージ。`configui`画面の日本語表示は、引き続き言語切り替えから選べる。
+- **追加**: アプリアイコン(ダークなキーパッドのタイルに、点灯したキーとサムパッドを配したデザイン)。タスクトレイのアイコン(従来のWindows標準アプリアイコンを置き換え)、Explorer/スタートメニューでの`tartarus_driver.exe`およびショートカットのアイコン、`configui`のブラウザタブのファビコンとして使われる。元データは`tartarus_driver/assets/icon.ico` / `icon.svg`で、`assets/make_icon.py`で再生成できる。
+- **追加**: `configui`に新設したスタートアップパネルに「**Windows起動時に自動で開始する**」スイッチを追加。即座に反映され、ユーザーごとのWindowsサインイン時スタートアップ一覧を使う(管理者権限不要)。タスクマネージャー → スタートアップ アプリに「Tartarus Driver」として表示され、そちらでオフにした場合も設定画面に反映される。あわせて`.exe`にバージョン情報(「Tartarus Driver」+バージョン)を埋め込んだ(Windowsが上記一覧やファイルのプロパティで表示する名前)。
+- **修正**: `tray`モードで、`configui`の設定画面が次回再起動まで落ちてしまうことがあった。trayモードではコンソールから切り離されるが、プロセスは閉じられた古いコンソールハンドルの番号を出力先として保持したままだった。Windowsは閉じたハンドル番号を再利用するため、後のログ出力が無関係なハンドルに書き込まれて失敗し、書き込んだスレッドごとクラッシュしていた(設定画面が他サイトからのリクエストを拒否した際に初めて発生)。現在はtrayモードの出力先を`NUL`にし、ログ出力でスレッドが落ちることはなくなり、万一のクラッシュも`logs/run.log`に記録される。
+- **ドキュメント修正**: `research.md`に記載されていたTartarus V2のUSB Product IDの誤記を修正(`0x0217`ではなく、正しくは`0x022B`)。
 
 ### v1.0.7
 

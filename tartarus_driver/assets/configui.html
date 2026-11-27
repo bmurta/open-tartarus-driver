@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Tartarus Pro Key Remap Settings</title>
+<title>Tartarus Key Remap Settings</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="alternate icon" type="image/x-icon" href="/favicon.ico">
 <style>
   :root {
     color-scheme: light dark;
@@ -40,6 +42,7 @@
   .title-group { display: flex; align-items: baseline; gap: 0.5rem; }
   h1 { font-size: 1.4rem; margin: 0 0 0.25rem; }
   .version-tag { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+  .device-line { color: var(--muted); margin: 0 0 0.35rem; font-size: 0.85rem; }
   .sub { color: var(--muted); margin: 0 0 1.5rem; font-size: 0.9rem; }
   #language-select {
     padding: 0.3rem 0.5rem;
@@ -165,7 +168,7 @@
 <body>
   <div class="titlebar">
     <div class="title-group">
-      <h1 data-i18n="pageTitle">Tartarus Pro Key Remap Settings</h1>
+      <h1 id="page-heading" data-i18n="pageTitle">Tartarus Pro Key Remap Settings</h1>
       <span id="version-tag" class="version-tag"></span>
     </div>
     <select id="language-select">
@@ -173,6 +176,7 @@
       <option value="ja">日本語</option>
     </select>
   </div>
+  <p id="device-status" class="device-line"></p>
   <p class="sub" data-i18n-html="subtitleHtml">
     Saving overwrites <code>config.toml</code>. If <code>tartarus_driver</code> is already running, it
     picks up the change automatically within about a second — no restart needed (this page itself never
@@ -211,8 +215,8 @@
     <p class="hint" data-i18n-html="hintHypershiftHtml"></p>
   </div>
 
-  <div class="panel">
-    <h2 data-i18n="panelAnalog">Analog Keys (20 keys)</h2>
+  <div class="panel" id="panel-keys">
+    <h2 id="panel-keys-heading" data-i18n="panelAnalog">Analog Keys (20 keys)</h2>
     <table>
       <thead>
         <tr>
@@ -226,7 +230,7 @@
     </table>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="panel-sensitivity">
     <h2 data-i18n="panelSensitivity">Sensitivity (Actuation Point)</h2>
     <div class="grid4">
       <div class="field">
@@ -344,12 +348,28 @@
     <span id="status"></span>
   </div>
 
+  <div class="panel" id="panel-startup">
+    <h2 data-i18n="panelStartup">Startup</h2>
+    <div class="field">
+      <label>
+        <input type="checkbox" id="autostart-enabled" style="width:auto;margin-right:0.4rem;" disabled>
+        <span data-i18n="labelAutostart">Start with Windows</span>
+      </label>
+    </div>
+    <p class="hint" id="autostart-status"></p>
+    <p class="hint" data-i18n-html="hintAutostartHtml"></p>
+  </div>
+
 <script>
 const I18N = {
   en: {
     pageTitle: "Tartarus Pro Key Remap Settings",
+    pageTitleV2: "Tartarus V2 Key Remap Settings",
+    detectedDevicePrefix: "Detected device: ",
+    noDeviceDetected: "No Tartarus detected",
     subtitleHtml: 'Saving overwrites <code>config.toml</code>. If <code>tartarus_driver</code> is already running, it picks up the change automatically within about a second — no restart needed (this page itself never reads keystrokes).',
     panelAnalog: "Analog Keys (20 keys)",
+    panelKeysV2: "Keys (20 keys)",
     thKey: "Key",
     thDefaultLayer: "Default Layer",
     thLayer1: "Layer1",
@@ -365,7 +385,7 @@ const I18N = {
     optStyleToggle: "Toggle (press to cycle)",
     labelHypershiftLayerCount: "Layers",
     labelHypershiftModifierKey: "Modifier Key",
-    hintHypershiftHtml: 'Controls what the physical "Hyper Response" thumb button does. <b>Layout Switch</b> uses it to switch which of the Analog Keys table\'s columns below is active: <b>Momentary</b> (default) behaves as before — held selects Layer1, released returns to Default. <b>Toggle</b> instead advances one layer every press (Default → Layer1 → Layer2 → Default… for 3 layers, or Default ↔ Layer1 for 2), and ignores release. <b>Modifier Key</b> disables layer switching entirely and just sends the chosen key (default Alt) on press/release, like any other key. Layer columns that aren\'t currently reachable are shown hatched below. The "Layer Indicator" panel further down reflects the active layer only in Layout Switch mode.',
+    hintHypershiftHtml: 'Controls what the physical "Hyper Response" thumb button does. <b>Layout Switch</b> uses it to switch which of the 20-key remap table\'s columns below is active: <b>Momentary</b> (default) behaves as before — held selects Layer1, released returns to Default. <b>Toggle</b> instead advances one layer every press (Default → Layer1 → Layer2 → Default… for 3 layers, or Default ↔ Layer1 for 2), and ignores release. <b>Modifier Key</b> disables layer switching entirely and just sends the chosen key (default Alt) on press/release, like any other key. Layer columns that aren\'t currently reachable are shown hatched below. The "Layer Indicator" panel further down reflects the active layer only in Layout Switch mode.',
     panelSensitivity: "Sensitivity (Actuation Point)",
     labelTOn: "Default t_on (press threshold, deeper)",
     labelTOff: "Default t_off (release threshold, shallower)",
@@ -402,13 +422,13 @@ const I18N = {
     optDirLeft: "Left",
     optDirRight: "Right",
     labelSpeed: "Speed (1-4)",
-    hintLightingHtml: 'Choosing "Don\'t change" leaves <code>config.toml</code>\'s <code>[lighting]</code> at <code>effect = "none"</code> (i.e. the device\'s current lighting state is left alone). Any other choice sends that lighting command every time the driver starts. Not individually verified on real hardware for every effect (research-based, see <code>tasks/research/</code>). If it doesn\'t light up as expected, check <code>tasks/run.log</code>.',
+    hintLightingHtml: 'Choosing "Don\'t change" leaves <code>config.toml</code>\'s <code>[lighting]</code> at <code>effect = "none"</code> (i.e. the device\'s current lighting state is left alone). Any other choice sends that lighting command every time the driver starts. Not individually verified on real hardware for every effect (research-based, see <code>research.md</code>). If it doesn\'t light up as expected, check <code>logs/run.log</code>.',
     panelLayerIndicator: "Layer Indicator",
     labelLayerIndicatorEnable: "Enable",
     optColorRed: "Red",
     optColorGreen: "Green",
     optColorBlue: "Blue",
-    hintLayerIndicatorHtml: 'When enabled, the side indicator LED lights up whenever a non-Default layer (Layer1/Layer2) is active — in the "Hyper Shift" panel above, this means Momentary while held, or Toggle whenever it has cycled away from Default — and turns off on Default. Not used at all in Modifier Key mode (the layer never changes). This is a separate LED (one of the 3 side LEDs) from the main key lighting panel above, so it doesn\'t interfere with effects like Spectrum. OpenRazer itself doesn\'t implement this for the Tartarus Pro either, so it\'s unverified on real hardware (research-based, see <code>tasks/research/2026-07-21_tartarus_pro_profile_indicator_led_protocol.md</code>). If it doesn\'t light up, check <code>tasks/run.log</code> for <code>WARNING: failed to send layer indicator ...</code>.',
+    hintLayerIndicatorHtml: 'When enabled, the side indicator LED lights up whenever a non-Default layer (Layer1/Layer2) is active — in the "Hyper Shift" panel above, this means Momentary while held, or Toggle whenever it has cycled away from Default — and turns off on Default. Not used at all in Modifier Key mode (the layer never changes). This is a separate LED (one of the 3 side LEDs) from the main key lighting panel above, so it doesn\'t interfere with effects like Spectrum. Confirmed working on the Tartarus V2; still unverified on the Tartarus Pro (see <code>research.md</code>). If it doesn\'t light up, check <code>logs/run.log</code> for <code>WARNING: failed to send layer indicator ...</code>.',
     btnSave: "Save",
     statusSaving: "Saving...",
     statusSaved: "Saved. Applies automatically within ~1s if tartarus_driver is running.",
@@ -416,12 +436,24 @@ const I18N = {
     statusNetworkErrorPrefix: "Network error: ",
     calibPromptPressKeys: "Try pressing keys...",
     calibTimeoutMsg: "(auto-stopped due to timeout)",
+    panelStartup: "Startup",
+    labelAutostart: "Start with Windows (runs in the system tray when you sign in)",
+    autostartOn: "On: Tartarus Driver starts in the system tray every time you sign in to Windows.",
+    autostartOff: "Off: start Tartarus Driver yourself (Start menu → Tartarus Driver).",
+    autostartDisabledByWindows: "Switched off in Windows (Task Manager → Startup apps). Tick the box to turn it back on.",
+    autostartOtherCopy: "On, but for a different copy of the program (untick and tick again to use this one): ",
+    autostartUnavailable: "Couldn't read the Windows startup setting.",
+    hintAutostartHtml: 'Applies immediately — no need to click <b>Save</b>. Uses your own Windows sign-in startup list (no admin rights needed), so it also appears in <b>Task Manager → Startup apps</b>, where you can switch it off too. It registers the program you are running right now; if you move its folder, untick and tick this again.',
     unknownKeySuffix: "(unknown key)",
   },
   ja: {
     pageTitle: "Tartarus Pro キーリマップ設定",
+    pageTitleV2: "Tartarus V2 キーリマップ設定",
+    detectedDevicePrefix: "検出されたデバイス: ",
+    noDeviceDetected: "Tartarus が検出されていません",
     subtitleHtml: '保存すると <code>config.toml</code> を上書きします。<code>tartarus_driver</code> が既に動いていれば、約1秒以内に自動的に反映されます(再起動不要。このページ自体はキー入力を監視しません)。',
     panelAnalog: "アナログキー (20キー)",
+    panelKeysV2: "キー (20キー)",
     thKey: "キー",
     thDefaultLayer: "通常レイヤー",
     thLayer1: "Layer1",
@@ -437,7 +469,7 @@ const I18N = {
     optStyleToggle: "トグル(押すたびに切替)",
     labelHypershiftLayerCount: "レイヤー数",
     labelHypershiftModifierKey: "修飾キー",
-    hintHypershiftHtml: '物理的な「Hyper Response」親指ボタンの動作を設定する。<b>レイアウト切替</b>を選ぶと、下の「アナログキー」表のどの列が有効になるかをこのボタンで切り替える: <b>モーメンタリ</b>(既定)は従来どおり — 押している間はLayer1、離すと通常レイヤーに戻る。<b>トグル</b>は押すたびに1レイヤーずつ進む(3レイヤーなら 通常→Layer1→Layer2→通常…、2レイヤーなら 通常⇔Layer1)。離す動作は無視される。<b>修飾キー</b>を選ぶとレイアウト切替は一切行わず、選択したキー(既定はAlt)を押下/解放時にそのまま送信する、通常のキーと同じ動作になる。現在の設定では到達できないレイヤー列は下でハッチング表示される。さらに下の「レイヤーインジケータ」パネルは、レイアウト切替モードの時のみ現在のレイヤーを反映する。',
+    hintHypershiftHtml: '物理的な「Hyper Response」親指ボタンの動作を設定する。<b>レイアウト切替</b>を選ぶと、下の20キー割り当て表のどの列が有効になるかをこのボタンで切り替える: <b>モーメンタリ</b>(既定)は従来どおり — 押している間はLayer1、離すと通常レイヤーに戻る。<b>トグル</b>は押すたびに1レイヤーずつ進む(3レイヤーなら 通常→Layer1→Layer2→通常…、2レイヤーなら 通常⇔Layer1)。離す動作は無視される。<b>修飾キー</b>を選ぶとレイアウト切替は一切行わず、選択したキー(既定はAlt)を押下/解放時にそのまま送信する、通常のキーと同じ動作になる。現在の設定では到達できないレイヤー列は下でハッチング表示される。さらに下の「レイヤーインジケータ」パネルは、レイアウト切替モードの時のみ現在のレイヤーを反映する。',
     panelSensitivity: "感度 (アクチュエーションポイント)",
     labelTOn: "既定値 t_on (押下判定・深く)",
     labelTOff: "既定値 t_off (解放判定・浅く)",
@@ -474,13 +506,13 @@ const I18N = {
     optDirLeft: "左",
     optDirRight: "右",
     labelSpeed: "速度 (1-4)",
-    hintLightingHtml: '「変更しない」を選ぶと <code>config.toml</code> の <code>[lighting]</code> は <code>effect = "none"</code> のまま(=デバイス側の現在のライティング状態を変更しない)。それ以外を選ぶと、ドライバ起動時に毎回そのライティングコマンドを送信する。このプロトコルは実機で未検証(調査ベース、<code>tasks/research/</code>参照)。期待通りに光らない場合は <code>tasks/run.log</code> を確認。',
+    hintLightingHtml: '「変更しない」を選ぶと <code>config.toml</code> の <code>[lighting]</code> は <code>effect = "none"</code> のまま(=デバイス側の現在のライティング状態を変更しない)。それ以外を選ぶと、ドライバ起動時に毎回そのライティングコマンドを送信する。すべてのエフェクトを個別に実機検証したわけではない(調査ベース、<code>research.md</code>参照)。期待通りに光らない場合は <code>logs/run.log</code> を確認。',
     panelLayerIndicator: "レイヤーインジケータ",
     labelLayerIndicatorEnable: "有効にする",
     optColorRed: "赤",
     optColorGreen: "緑",
     optColorBlue: "青",
-    hintLayerIndicatorHtml: '有効にすると、側面のインジケータLEDが通常レイヤー以外(Layer1/Layer2)が有効な間点灯し、通常レイヤーに戻ると消灯する — 上の「ハイパーシフト」パネルでモーメンタリなら押している間、トグルなら通常レイヤーから切り替わっている間。修飾キーモードでは一切使われない(レイヤーが変化しないため)。上の「ライティング (LED)」パネルのメインキー照明とは別系統のLED(側面の3灯のうち1つ)なので、スペクトラム等のメイン照明を邪魔しない。このプロトコルはOpenRazer自体もTartarus Proでは未実装のため実機で未検証(調査ベース、<code>tasks/research/2026-07-21_tartarus_pro_profile_indicator_led_protocol.md</code>参照)。光らない場合は<code>tasks/run.log</code>の<code>WARNING: failed to send layer indicator ...</code>を確認。',
+    hintLayerIndicatorHtml: '有効にすると、側面のインジケータLEDが通常レイヤー以外(Layer1/Layer2)が有効な間点灯し、通常レイヤーに戻ると消灯する — 上の「ハイパーシフト」パネルでモーメンタリなら押している間、トグルなら通常レイヤーから切り替わっている間。修飾キーモードでは一切使われない(レイヤーが変化しないため)。上の「ライティング (LED)」パネルのメインキー照明とは別系統のLED(側面の3灯のうち1つ)なので、スペクトラム等のメイン照明を邪魔しない。Tartarus V2の実機で点灯動作を確認済み。Tartarus Proでは未検証(<code>research.md</code>参照)。光らない場合は<code>logs/run.log</code>の<code>WARNING: failed to send layer indicator ...</code>を確認。',
     btnSave: "保存",
     statusSaving: "保存中...",
     statusSaved: "保存しました。tartarus_driverが動いていれば約1秒以内に自動反映されます。",
@@ -488,18 +520,47 @@ const I18N = {
     statusNetworkErrorPrefix: "通信エラー: ",
     calibPromptPressKeys: "キーを押してみてください...",
     calibTimeoutMsg: "(タイムアウトのため自動停止しました)",
+    panelStartup: "スタートアップ",
+    labelAutostart: "Windows起動時に自動で開始する(サインイン時にタスクトレイで起動)",
+    autostartOn: "オン: Windowsにサインインするたびに、Tartarus Driverがタスクトレイで自動起動します。",
+    autostartOff: "オフ: Tartarus Driverは手動で起動します(スタートメニュー → Tartarus Driver)。",
+    autostartDisabledByWindows: "Windows側(タスクマネージャー → スタートアップ アプリ)で無効化されています。チェックを入れると再び有効になります。",
+    autostartOtherCopy: "オンですが、別の場所にあるプログラムが登録されています(チェックを外して入れ直すと、このプログラムに切り替わります): ",
+    autostartUnavailable: "Windowsのスタートアップ設定を読み取れませんでした。",
+    hintAutostartHtml: '変更は即座に反映されます(<b>保存</b>ボタンは不要)。Windowsのユーザーごとのサインイン時スタートアップ一覧を使うため管理者権限は不要で、<b>タスクマネージャー → スタートアップ アプリ</b>にも表示され、そちらからもオフにできます。登録されるのは今動いているこのプログラムなので、フォルダを移動した場合はチェックを外して入れ直してください。',
     unknownKeySuffix: "(未知のキー)",
   },
 };
 
 let currentLang = 'en';
 let KEY_CATEGORIES = { basic: [], media: [] };
+let detectedDevice = { model: null, name: null, has_analog: false };
+
+function isV2WithoutAnalog() {
+  return detectedDevice && detectedDevice.model === 'v2' && !detectedDevice.has_analog;
+}
+
+function applyModelState() {
+  const dict = I18N[currentLang] || I18N.en;
+  const v2 = isV2WithoutAnalog();
+  const titleText = v2 ? dict.pageTitleV2 : dict.pageTitle;
+  document.title = titleText;
+  document.getElementById('page-heading').textContent = titleText;
+  document.getElementById('panel-keys-heading').textContent = v2 ? dict.panelKeysV2 : dict.panelAnalog;
+  document.getElementById('panel-sensitivity').hidden = v2;
+
+  const devLine = document.getElementById('device-status');
+  if (detectedDevice && detectedDevice.name) {
+    devLine.textContent = dict.detectedDevicePrefix + detectedDevice.name;
+  } else {
+    devLine.textContent = dict.noDeviceDetected;
+  }
+}
 
 function applyLanguage(lang) {
   if (!I18N[lang]) lang = 'en';
   currentLang = lang;
   document.documentElement.lang = lang;
-  document.title = I18N[lang].pageTitle;
   document.querySelectorAll('[data-i18n]').forEach(el => {
     el.textContent = I18N[lang][el.dataset.i18n];
   });
@@ -507,7 +568,65 @@ function applyLanguage(lang) {
     el.innerHTML = I18N[lang][el.dataset.i18nHtml];
   });
   document.getElementById('language-select').value = lang;
+  applyModelState();
   updateCalibButtonText();
+  renderAutostart();
+}
+
+// ---- Startup panel ("Start with Windows") ----
+// undefined = not loaded yet, null = couldn't be read, else /api/autostart's status.
+let autostartState;
+
+function renderAutostart() {
+  const dict = I18N[currentLang] || I18N.en;
+  const box = document.getElementById('autostart-enabled');
+  const line = document.getElementById('autostart-status');
+  if (autostartState === undefined) { box.disabled = true; line.textContent = ''; return; }
+  if (autostartState === null) { box.disabled = true; line.textContent = dict.autostartUnavailable; return; }
+  box.disabled = false;
+  box.checked = autostartState.enabled;
+  if (autostartState.disabled_by_windows) {
+    line.textContent = dict.autostartDisabledByWindows;
+  } else if (autostartState.enabled && !autostartState.points_here) {
+    line.textContent = dict.autostartOtherCopy + autostartState.registered_command;
+  } else {
+    line.textContent = autostartState.enabled ? dict.autostartOn : dict.autostartOff;
+  }
+}
+
+async function loadAutostart() {
+  try {
+    const res = await fetch('/api/autostart');
+    autostartState = res.ok ? await res.json() : null;
+  } catch (e) {
+    autostartState = null;
+  }
+  renderAutostart();
+}
+
+async function setAutostart(enabled) {
+  const box = document.getElementById('autostart-enabled');
+  box.disabled = true;
+  try {
+    const res = await fetch('/api/autostart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      renderAutostart(); // restore the box to the real state first
+      document.getElementById('autostart-status').textContent =
+        I18N[currentLang].statusErrorPrefix + (body.error || res.status);
+      return;
+    }
+    autostartState = body.status;
+  } catch (e) {
+    renderAutostart();
+    document.getElementById('autostart-status').textContent = I18N[currentLang].statusErrorPrefix + e;
+    return;
+  }
+  renderAutostart();
 }
 
 async function setLanguage(lang) {
@@ -602,12 +721,16 @@ function pickerValue(idPrefix) {
 }
 
 async function init() {
-  const [options, config, versionInfo] = await Promise.all([
+  const [options, config, versionInfo, deviceInfo] = await Promise.all([
     fetch('/api/key-options').then(r => r.json()),
     fetch('/api/config').then(r => r.json()),
     fetch('/api/version').then(r => r.json()).catch(() => null),
+    fetch('/api/device').then(r => r.json()).catch(() => ({ model: null, name: null, has_analog: false })),
   ]);
   KEY_CATEGORIES = options;
+  if (deviceInfo && typeof deviceInfo === 'object') {
+    detectedDevice = deviceInfo;
+  }
   applyLanguage(config.language || 'en');
   if (versionInfo && versionInfo.version) {
     document.getElementById('version-tag').textContent = 'v' + versionInfo.version;
@@ -753,7 +876,12 @@ async function toggleCalibration() {
   }
 
   try {
-    await fetch('/api/calibration/start', { method: 'POST' });
+    const res = await fetch('/api/calibration/start', { method: 'POST' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.ok === false) {
+      status.textContent = I18N[currentLang].statusErrorPrefix + (body.error || res.status);
+      return;
+    }
   } catch (e) {
     status.textContent = I18N[currentLang].statusNetworkErrorPrefix + e;
     return;
@@ -917,12 +1045,14 @@ document.getElementById('hypershift-switch-style').addEventListener('change', up
 document.getElementById('hypershift-layer-count').addEventListener('change', updateLayerColumnAvailability);
 document.getElementById('calib-toggle-btn').addEventListener('click', toggleCalibration);
 document.getElementById('language-select').addEventListener('change', (e) => setLanguage(e.target.value));
+document.getElementById('autostart-enabled').addEventListener('change', (e) => setAutostart(e.target.checked));
 window.addEventListener('beforeunload', () => {
   if (calibrationTimer) {
     navigator.sendBeacon('/api/calibration/stop');
   }
 });
 init();
+loadAutostart();
 </script>
 </body>
 </html>

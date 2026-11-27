@@ -4,13 +4,13 @@ version = "1.0.7"
 edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["ultramonaka"]
-description = "Standalone Rust driver for the Razer Tartarus Pro, no Synapse required"
+description = "Standalone Rust driver for the Razer Tartarus Pro and Tartarus V2, no Synapse required"
 
 [dependencies]
-# HIDデバイスと生パケット通信をするため
+# Raw HID packet communication with the device
 hidapi = "2.6.0"
 
-# Win32 API (SendInput / WH_KEYBOARD_LL フック[Hypershift用]) を安全かつ直に叩くため
+# Direct, safe access to the Win32 API (SendInput / the WH_KEYBOARD_LL hook used by Hypershift)
 windows = { version = "0.58.0", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -21,19 +21,27 @@ windows = { version = "0.58.0", features = [
     "Win32_Foundation",
 ] }
 
-# 十字キー・ホイール・ホイールクリックのリマップ用。サードパーティのカーネルモード
-# フィルタドライバ Interception (https://github.com/oblitum/Interception) への
-# 安全な Rust ラッパー。ドライバ自体(interception.sys)は別途インストールが必要
-# (README.md「既知の制約」参照)。interception-sys が同梱する interception.dll への
-# 実行時リンクはビルド時に見つからなくてもプロセス起動を妨げないよう、
-# build.rs で /DELAYLOAD 指定している。
+# Safe Rust wrapper around the third-party kernel-mode filter driver
+# Interception (https://github.com/oblitum/Interception), used to remap the
+# D-pad, wheel and wheel-click (and all 20 keys on the Tartarus V2). The driver
+# itself (interception.sys) must be installed separately (see README.md
+# "Known limitation / extra setup step"). build.rs delay-loads interception.dll
+# (/DELAYLOAD) so a missing DLL can't stop the process from starting.
 interception = "0.1.2"
 
-# 設定ファイル(config.toml)の読み込み・保存用
+# Reading and writing the config file (config.toml)
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
 
-# `configui` サブコマンド(ローカルWeb設定画面)用。非同期ランタイム不要の
-# 最小構成の同期HTTPサーバー。
+# Minimal synchronous HTTP server (no async runtime needed) for the `configui`
+# subcommand's local web settings page.
 tiny_http = "0.12"
 serde_json = "1.0"
+
+# Per-user "Start with Windows" (HKCU Run key) for configui's Startup panel —
+# see src/autostart.rs.
+winreg = "0.56"
+
+[build-dependencies]
+# Embeds the app icon (assets/icon.ico) and version info into the .exe — see build.rs.
+embed-resource = "3.0.12"

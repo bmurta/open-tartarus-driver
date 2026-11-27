@@ -26,7 +26,7 @@
 //
 // NEW APPROACH: the Interception driver (github.com/oblitum/Interception,
 // third-party, MUST be installed separately by a human with admin rights —
-// see README.md "既知の制約" for the install steps) intercepts every
+// see README.md "Known limitation / extra setup step" for the install steps) intercepts every
 // keyboard/mouse event in kernel mode before Windows delivers it anywhere.
 // Our code (via the `interception` Rust crate, a safe wrapper over the
 // `interception-sys` FFI bindings) does exactly what the official samples
@@ -38,15 +38,19 @@
 //      receives a small stable per-session device index, not device info.
 //   2. Block in ctx.wait()/ctx.receive() for the next captured stroke.
 //   3. Look up (and cache) that device's hardware id string via
-//      ctx.get_hardware_id() and check it for "VID_1532"+"PID_0244" — the
-//      exact same substring check the old raw_input_device_is_tartarus used
-//      on the Raw Input device path (see TARTARUS_HWID_MARKERS below).
+//      ctx.get_hardware_id() and classify it with device::model_from_hwid
+//      (VID_1532 + the PID of the Tartarus Pro or V2 — the same substring
+//      check the old raw_input_device_is_tartarus used on the Raw Input
+//      device path, just generalized to both models).
 //   4. Tartarus-confirmed events: do NOT forward the original stroke (this
 //      is what "receive but don't send" means with this driver — dropping
 //      it here is a real, unconditional, kernel-level suppression, unlike
 //      the old best-effort hook race) and instead emit the placeholder test
 //      key via the existing SendInput-based send_key()/dpad_send_test_key()
-//      helpers, exactly as before.
+//      helpers, exactly as before. On the Tartarus V2 this also covers its
+//      20 main keys: they are plain keystrokes on that model (no analog
+//      stream — see device.rs), so they are suppressed here and routed to
+//      v2keys.rs, which sends the configured key the same way.
 //   5. Anything else — a different device, or a hardware id we failed to
 //      read — is forwarded via ctx.send() completely unmodified. This is
 //      the single fail-open point for this whole subsystem.
@@ -62,8 +66,9 @@
 // context creation fails, a hardware id can't be read, the device is not a
 // positively-identified Tartarus — the event is passed through unmodified.
 // The worst possible failure mode is therefore "the Tartarus D-pad
-// occasionally acts as plain arrow keys", never "the user's real
-// keyboard/mouse stops working".
+// occasionally acts as plain arrow keys" (or, on the V2, "a main key types
+// its onboard default"), never "the user's real keyboard/mouse stops
+// working".
 //
 // DRIVER-NOT-INSTALLED HANDLING: interception-sys links dynamically against
 // interception.dll (the driver's userland library; a different binary from
@@ -91,12 +96,13 @@
 // path: it is a normal Option, not a crash of any kind.
 
 use crate::config::DpadKeymap;
-use crate::{cfg, eprintln, println, send_key, vkname};
+use crate::device::{self, Model};
+use crate::{cfg, eprintln, println, send_key, v2keys, vkname};
 use interception::{
     is_invalid, is_keyboard, is_mouse, Device, Filter, Interception, KeyFilter, KeyState,
     MouseFilter, MouseFlags, MouseState, ScanCode, Stroke,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use windows::core::w;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
@@ -110,7 +116,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 // ("extended key") flag in KeyState. A real physical keyboard's numpad keys
 // (NumLock off) also produce E0-flagged 8/4/6/2 in some configurations, but
 // that keyboard is a DIFFERENT Interception device than the Tartarus, so it
-// is never touched regardless — see from_tartarus in
+// is never touched regardless — see the `model` check in
 // handle_interception_keyboard.
 const SCANCODE_UP: u16 = ScanCode::Numpad8 as u16;
 const SCANCODE_LEFT: u16 = ScanCode::Numpad4 as u16;
@@ -126,6 +132,22 @@ const SCANCODE_DOWN: u16 = ScanCode::Numpad2 as u16;
 // treating both identically since it's harmless — see 2026-07-21 migration
 // notes on handle_interception_keyboard below).
 const SCANCODE_ALT: u16 = ScanCode::LeftAlt as u16;
+
+// "Fake shift" codes: some keyboard stacks wrap extended keys (e.g. the
+// arrows while NumLock is on) in E0-prefixed LShift/RShift make/break pairs
+// so legacy software sees the arrow, not a numpad digit. From the Tartarus
+// V2 these are pure noise once its arrows/keys are remapped — and the
+// E0-flagged 0x2A must never be mistaken for the V2's key16 (plain LShift,
+// non-E0 0x2A) — so they are dropped silently (see classify_v2_stroke).
+const SCANCODE_FAKE_LSHIFT: u16 = ScanCode::LeftShift as u16;
+const SCANCODE_FAKE_RSHIFT: u16 = ScanCode::RightShift as u16;
+
+// NOTE on the interception crate's KeyState (v0.1.2): its E1 constant is
+// declared as 3 (= UP|E0), not the driver's real INTERCEPTION_KEY_E1 bit
+// (0x04), so `state.contains(KeyState::E1)` actually means "an E0 key-up".
+// Never test KeyState::E1 here. (A stroke carrying the real 0x04 bit fails
+// the crate's KeyState::from_bits and is dropped inside ctx.receive() before
+// this code ever sees it, so "not E0" is the complete non-extended test.)
 
 // TEST/PLACEHOLDER D-pad keymap — same throwaway style as main.rs's
 // TEST_KEYMAP. The letters deliberately avoid everything TEST_KEYMAP
@@ -156,35 +178,60 @@ fn dpad_arrow_test_key_for(scancode: u16, dpad: &DpadKeymap) -> Option<VIRTUAL_K
     }
 }
 
-// Substrings that must ALL appear in an Interception hardware id string for
-// a device to be treated as the Tartarus, e.g.
-// "\\?\HID#VID_1532&PID_0244&MI_00#a&146b6398&0&0000#{...}" (compared
-// upper-cased) — the exact same check the pre-Interception Raw Input code
-// used on GetRawInputDeviceInfoW's RIDI_DEVICENAME string, just sourced from
-// ctx.get_hardware_id() instead. Deliberately VID+PID only (no MI_xx): every
-// collection of the physical device is ours, and requiring the interface
-// number would only add ways to under-match.
-const TARTARUS_HWID_MARKERS: [&str; 2] = ["VID_1532", "PID_0244"];
-
-// Pure string-matching logic factored out of interception_device_is_tartarus
-// so it is unit-testable without a live Interception context/driver.
-fn hwid_string_is_tartarus(hardware_id: &str) -> bool {
-    let upper = hardware_id.to_ascii_uppercase();
-    TARTARUS_HWID_MARKERS.iter().all(|m| upper.contains(m))
+// What a stroke from a Tartarus V2 is, once the model-independent cases
+// (Alt -> Hyper Shift, E0 arrows -> D-pad) have already been handled.
+#[derive(Debug, PartialEq, Eq)]
+enum V2Stroke {
+    /// One of the 20 main keys (0-based index) -> v2keys, stroke suppressed.
+    MainKey(usize),
+    /// E0-prefixed LShift/RShift "fake shift" -> suppressed silently.
+    FakeShift,
+    /// Anything else -> forwarded unmodified (fail open), logged once.
+    Unhandled,
 }
+
+// Pure classification, unit-testable without a live Interception context.
+// `extended` = the stroke carries the E0 flag. The main keys are only ever
+// matched in their non-E0 form (see v2keys::SCANCODES).
+fn classify_v2_stroke(raw_code: u16, extended: bool) -> V2Stroke {
+    if extended {
+        if raw_code == SCANCODE_FAKE_LSHIFT || raw_code == SCANCODE_FAKE_RSHIFT {
+            V2Stroke::FakeShift
+        } else {
+            V2Stroke::Unhandled
+        }
+    } else {
+        match v2keys::key_index_for_scancode(raw_code) {
+            Some(idx) => V2Stroke::MainKey(idx),
+            None => V2Stroke::Unhandled,
+        }
+    }
+}
+
+// (scancode, E0) pairs from the V2 that were forwarded unhandled and already
+// logged once — so an unexpected key (a firmware with different onboard
+// defaults, say) is discoverable in run.log without flooding it on every
+// keystroke/auto-repeat.
+static V2_UNHANDLED_LOGGED: LazyLock<Mutex<HashSet<(u16, bool)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 // Remapped keys currently held down (D-pad arrows / middle-click), so
 // main.rs's run_driver can force-release them at shutdown exactly like the
 // analog keys.
 static DPAD_HELD_TEST_KEYS: Mutex<Vec<VIRTUAL_KEY>> = Mutex::new(Vec::new());
 
-// Interception device index -> is-Tartarus verdict cache. Unlike the old Raw
+// Interception device index -> which Tartarus model it belongs to (None =
+// some other device, never touched). Classified with
+// device::model_from_hwid: VID+PID only (no MI_xx), since every collection
+// of the physical device is ours — on the V2 that matters, because its keys
+// can arrive through EITHER keyboard collection (MI_00 boot keyboard or
+// MI_01 Col01), each a separate Interception device. Unlike the old Raw
 // Input hDevice (which Windows could recycle across an unplug, requiring an
 // explicit WM_INPUT_DEVICE_CHANGE cache-clear), Interception's device
 // indices are fixed virtual "slots" assigned once per driver session and
 // stay associated with the same physical port for the lifetime of the OS
 // session, so no invalidation logic is needed here.
-static DPAD_DEVICE_CACHE: LazyLock<Mutex<HashMap<Device, bool>>> =
+static DPAD_DEVICE_CACHE: LazyLock<Mutex<HashMap<Device, Option<Model>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn dpad_send_test_key(vk: VIRTUAL_KEY, key_up: bool) {
@@ -212,12 +259,13 @@ pub fn release_held_dpad_test_keys() {
     }
 }
 
-// Resolve (and cache) whether an Interception device index is the Tartarus.
-// Any lookup failure -> false (fail open) and NOT cached, so a transient
-// error can never permanently misclassify a device.
-fn interception_device_is_tartarus(ctx: &Interception, device: Device) -> bool {
+// Resolve (and cache) which Tartarus model, if any, an Interception device
+// index belongs to. Any lookup failure -> None (fail open: treated as not a
+// Tartarus) and NOT cached, so a transient error can never permanently
+// misclassify a device.
+fn interception_device_model(ctx: &Interception, device: Device) -> Option<Model> {
     if is_invalid(device) {
-        return false;
+        return None;
     }
     if let Ok(cache) = DPAD_DEVICE_CACHE.lock()
         && let Some(known) = cache.get(&device)
@@ -232,7 +280,7 @@ fn interception_device_is_tartarus(ctx: &Interception, device: Device) -> bool {
     // written >= buf.len() means the id was truncated (buffer too small):
     // per the upstream sample's own check, that result must not be trusted.
     if written == 0 || written >= buf.len() {
-        return false; // fail open: cannot read hardware id
+        return None; // fail open: cannot read hardware id
     }
     // Hardware id is a null-terminated UTF-16LE string (same convention as
     // the old Raw Input RIDI_DEVICENAME path).
@@ -243,23 +291,43 @@ fn interception_device_is_tartarus(ctx: &Interception, device: Device) -> bool {
     let name = String::from_utf16_lossy(&words)
         .trim_end_matches('\0')
         .to_string();
-    let is_tartarus = hwid_string_is_tartarus(&name);
+    let model = device::model_from_hwid(&name);
     // Only log the actual hardware id string for the positively-identified
     // Tartarus: other devices' VID/PID/GUID paths are the user's unrelated
     // keyboards/mice and have no reason to be recorded, even to a local,
     // gitignored log file.
-    if is_tartarus {
-        println!(
+    match model {
+        Some(Model::Pro) => println!(
             "[dpad] Interception device {device} hardware id: {name} -> \
-             TARTARUS (D-pad/wheel/middle-click events will be remapped)"
-        );
-    } else {
-        println!("[dpad] Interception device {device} -> other device (never touched)");
+             TARTARUS (Tartarus Pro; D-pad/wheel/middle-click events will be remapped)"
+        ),
+        Some(Model::V2) => println!(
+            "[dpad] Interception device {device} hardware id: {name} -> \
+             TARTARUS (Tartarus V2; its 20 main keys and D-pad/wheel/middle-click events will be \
+             remapped)"
+        ),
+        None => println!("[dpad] Interception device {device} -> other device (never touched)"),
     }
     if let Ok(mut cache) = DPAD_DEVICE_CACHE.lock() {
-        cache.insert(device, is_tartarus);
+        cache.insert(device, model);
     }
-    is_tartarus
+    model
+}
+
+// Logs an unhandled V2 stroke the first time each (scancode, E0) pair is
+// seen. The stroke itself is forwarded by the caller regardless.
+fn log_v2_unhandled_once(raw_code: u16, extended: bool) {
+    let first_time = V2_UNHANDLED_LOGGED
+        .lock()
+        .map(|mut seen| seen.insert((raw_code, extended)))
+        .unwrap_or(false);
+    if first_time {
+        println!(
+            "[dpad] Tartarus V2 sent scancode={raw_code:#04x}{} — not one of its 20 main keys, the \
+             D-pad, or Hyper Shift; forwarded unmodified (logged once per scancode)",
+            if extended { " (E0)" } else { "" }
+        );
+    }
 }
 
 // Handles one received keyboard stroke. Confirmed-Tartarus arrow strokes are
@@ -278,7 +346,7 @@ fn interception_device_is_tartarus(ctx: &Interception, device: Device) -> bool {
 // Alt keypress (Win32 hooks carry no per-device origin), so it suppressed
 // EVERY keyboard's Alt system-wide, breaking Alt+Tab from the user's actual
 // keyboard while the driver ran. Interception CAN distinguish devices (that
-// is the entire reason it exists for the D-pad), so gating on `from_tartarus`
+// is the entire reason it exists for the D-pad), so gating on `model` (Some = Tartarus)
 // here means only the Tartarus's own Alt is ever touched — a real keyboard's
 // Alt is always forwarded unmodified, restoring normal Alt+Tab.
 // hypershift.rs's hook thread is now only a FALLBACK for when Interception
@@ -286,32 +354,23 @@ fn interception_device_is_tartarus(ctx: &Interception, device: Device) -> bool {
 // function's Alt handling and that hook's Alt handling are mutually
 // exclusive at runtime, never both active, so on_trigger_edge is never
 // double-fired by two sources for the same physical press.
+//
+// Tartarus V2 (`model == Some(Model::V2)`) additionally: its 20 main keys
+// are ordinary keystrokes on that model, so a non-E0 scancode from
+// v2keys::SCANCODES is suppressed and handed to v2keys (which sends the
+// configured key); E0 "fake shift" codes are dropped silently; anything else
+// from the V2 is forwarded unmodified (fail open) and logged once. The Pro
+// path is exactly the pre-V2 one: Alt, E0 arrows, everything else forwarded.
 fn handle_interception_keyboard(
     ctx: &Interception,
     device: Device,
     code: ScanCode,
     state: KeyState,
     information: u32,
-    from_tartarus: bool,
+    model: Option<Model>,
     dpad: &DpadKeymap,
 ) {
-    let raw_code = code as u16;
-
-    if from_tartarus && raw_code == SCANCODE_ALT {
-        let key_down = !state.contains(KeyState::UP);
-        println!(
-            "[dpad] Tartarus Hyper Response (Alt) {} edge detected",
-            if key_down { "DOWN" } else { "UP  " }
-        );
-        crate::hypershift::on_trigger_edge(key_down);
-        // Original stroke intentionally NOT forwarded: suppressed at the
-        // driver, exactly like the D-pad arrows below — the trigger key's
-        // own keycode never reaches the OS (docs/DESIGN.md §6② requirement).
-        return;
-    }
-
-    let is_arrow = state.contains(KeyState::E0) && dpad_arrow_test_key_for(raw_code, dpad).is_some();
-    if !is_arrow || !from_tartarus {
+    let forward = || {
         ctx.send(
             device,
             &[Stroke::Keyboard {
@@ -320,17 +379,62 @@ fn handle_interception_keyboard(
                 information,
             }],
         );
+    };
+    let Some(model) = model else {
+        forward(); // not a Tartarus: never touched
+        return;
+    };
+    let raw_code = code as u16;
+    let key_up = state.contains(KeyState::UP);
+    let extended = state.contains(KeyState::E0);
+
+    if raw_code == SCANCODE_ALT {
+        let key_down = !key_up;
+        // Windows auto-repeats the held button's Alt DOWN; only real
+        // press/release edges are routed on (see hypershift::TRIGGER_HELD).
+        // Repeats fall through to the suppression below all the same.
+        if crate::hypershift::trigger_edge_is_new(key_down) {
+            println!(
+                "[dpad] Tartarus Hyper Response (Alt) {} edge detected",
+                if key_down { "DOWN" } else { "UP  " }
+            );
+            crate::hypershift::on_trigger_edge(key_down);
+            // Let the V2 key state see the new layer immediately, so
+            // returning to Default releases held V2 keys now, not on the
+            // next V2 key event. A no-op when no V2 key is held (always, on
+            // a Pro-only setup).
+            v2keys::sync_layer();
+        }
+        // Original stroke intentionally NOT forwarded: suppressed at the
+        // driver, exactly like the D-pad arrows below — the trigger key's
+        // own keycode never reaches the OS (docs/DESIGN.md §6② requirement).
         return;
     }
-    let key_up = state.contains(KeyState::UP);
-    let mapped = dpad_arrow_test_key_for(raw_code, dpad).expect("is_arrow checked this above");
-    dpad_send_test_key(mapped, key_up);
-    println!(
-        "[dpad] Tartarus D-pad arrow scancode={raw_code:#04x} {} -> test key vk={:#04x}",
-        if key_up { "UP  " } else { "DOWN" },
-        mapped.0
-    );
-    // Original stroke intentionally NOT forwarded: suppressed at the driver.
+
+    if extended && let Some(mapped) = dpad_arrow_test_key_for(raw_code, dpad) {
+        dpad_send_test_key(mapped, key_up);
+        println!(
+            "[dpad] Tartarus D-pad arrow scancode={raw_code:#04x} {} -> test key vk={:#04x}",
+            if key_up { "UP  " } else { "DOWN" },
+            mapped.0
+        );
+        // Original stroke intentionally NOT forwarded: suppressed at the driver.
+        return;
+    }
+
+    if model == Model::V2 {
+        match classify_v2_stroke(raw_code, extended) {
+            V2Stroke::MainKey(idx) => {
+                // Original stroke intentionally NOT forwarded: suppressed at
+                // the driver; v2keys decides what (if anything) to send.
+                v2keys::on_key_event(idx, key_up);
+                return;
+            }
+            V2Stroke::FakeShift => return, // suppressed silently
+            V2Stroke::Unhandled => log_v2_unhandled_once(raw_code, extended),
+        }
+    }
+    forward();
 }
 
 // Handles one received mouse stroke (wheel or middle button, per the filter
@@ -424,13 +528,50 @@ fn handle_interception_mouse(
 // per-device discrimination — see hypershift.rs). USAGE.md's troubleshooting
 // section tells users to grep the log for this exact trailing phrase, so it
 // must stay byte-for-byte stable across all three causes.
+//
+// On the Tartarus V2 the trade-off is different, so the hook is NOT
+// installed there: its 20 main keys can ONLY be remapped through
+// Interception (they are ordinary keystrokes — see device.rs), and neither
+// can its D-pad/wheel, so without Interception a Hyper Shift layer change
+// would have no keys left to act on. The hook would therefore buy nothing
+// while still blocking Alt on EVERY keyboard (breaking the user's real
+// Alt+Tab). On the V2 the Hyperesponse button simply types its onboard
+// default (Alt) like every other V2 key, and a V2-specific, deliberately
+// loud warning is printed instead — the Pro's message above stays
+// byte-for-byte unchanged (USAGE.md greps it).
 fn fall_back_to_hook_based_hypershift(cause: &str) {
+    if device::active().is_some_and(Model::keys_require_interception) {
+        eprintln!(
+            "WARNING: {cause} (see README.md \"Known limitation / extra setup step\" for install steps). Tartarus V2: key/\
+             D-pad/wheel/middle-click remap and Hyper Shift disabled (no hook fallback on the V2 — \
+             it would block Alt on ALL keyboards for no benefit)."
+        );
+        warn_v2_keys_not_remappable();
+        return;
+    }
     eprintln!(
-        "WARNING: {cause} (see README.md \"既知の制約\" for install steps). D-pad/wheel/\
+        "WARNING: {cause} (see README.md \"Known limitation / extra setup step\" for install steps). D-pad/wheel/\
          middle-click remap disabled; falling back to the hook-based Hypershift detection \
          (blocks Alt on ALL keyboards while running, see hypershift.rs for why)."
     );
     crate::hypershift::spawn_hypershift_hook_thread();
+}
+
+fn warn_v2_keys_not_remappable() {
+    const BANNER: &str = "==========================================================================";
+    eprintln!("{BANNER}");
+    eprintln!("WARNING: Tartarus V2 detected, but the Interception driver is NOT available.");
+    eprintln!(
+        "  The V2's 20 main keys CANNOT be remapped without Interception: they will keep typing \
+         their onboard defaults (1 2 3 4 5 / Tab Q W E R / CapsLock A S D F / Shift Z X C / Space) \
+         instead of your config.toml keymap."
+    );
+    eprintln!(
+        "  Install Interception v1.0.1 (README.md \"Known limitation / extra setup step\": run the \
+         installer as admin, reboot, and copy interception.dll next to tartarus_driver.exe), then \
+         restart tartarus_driver."
+    );
+    eprintln!("{BANNER}");
 }
 
 fn run_interception_thread() {
@@ -484,6 +625,12 @@ fn run_interception_thread() {
         vkname::vk_to_name(cfg().dpad.wheel_down),
         vkname::vk_to_name(cfg().dpad.middle_click),
     );
+    if device::active().is_some_and(Model::keys_require_interception) {
+        println!(
+            "Tartarus V2: its 20 main keys are remapped through Interception too (config.toml \
+             [keys] layers; the onboard-default keystrokes are suppressed at the driver)."
+        );
+    }
 
     // Placeholder stroke, overwritten in place by ctx.receive() below.
     let mut strokes = [Stroke::Keyboard {
@@ -499,14 +646,15 @@ fn run_interception_thread() {
         if ctx.receive(device, &mut strokes) <= 0 {
             continue;
         }
-        let from_tartarus = interception_device_is_tartarus(&ctx, device);
+        let model = interception_device_model(&ctx, device);
+        let from_tartarus = model.is_some();
         let dpad = &cfg().dpad;
         match strokes[0] {
             Stroke::Keyboard {
                 code,
                 state,
                 information,
-            } => handle_interception_keyboard(&ctx, device, code, state, information, from_tartarus, dpad),
+            } => handle_interception_keyboard(&ctx, device, code, state, information, model, dpad),
             Stroke::Mouse {
                 state,
                 flags,
@@ -540,8 +688,10 @@ pub fn spawn_interception_thread() {
 // Pure-logic sanity checks for the Interception-based D-pad/wheel/middle-
 // click remap, runnable with `cargo test` and requiring neither Tartarus
 // hardware nor the Interception driver itself: these only exercise the
-// scan-code mapping table and the hardware-id substring matcher, both plain
-// functions with no dependency on a live InterceptionContext.
+// scan-code mapping table, the V2 stroke classifier, and the hardware-id
+// strings this file feeds to device::model_from_hwid — plain functions with
+// no dependency on a live InterceptionContext. (model_from_hwid's own edge
+// cases are tested in device.rs.)
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,20 +727,54 @@ mod tests {
 
     #[test]
     fn hwid_matches_only_when_both_vid_and_pid_markers_are_present() {
-        assert!(hwid_string_is_tartarus(
-            r"\??\HID#VID_1532&PID_0244&MI_00#a&146b6398&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"
-        ));
+        assert_eq!(
+            device::model_from_hwid(
+                r"\??\HID#VID_1532&PID_0244&MI_00#a&146b6398&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"
+            ),
+            Some(Model::Pro)
+        );
         // Case-insensitivity: the raw string may come back mixed-case.
-        assert!(hwid_string_is_tartarus(
-            r"\??\hid#vid_1532&pid_0244&mi_00#..."
-        ));
+        assert_eq!(device::model_from_hwid(r"\??\hid#vid_1532&pid_0244&mi_00#..."), Some(Model::Pro));
+        // Both V2 keyboard collections (MI_00 boot keyboard, MI_01 Col01) —
+        // Interception's hardware id is a NUL-separated multi-string; the
+        // NULs left inside it after decoding must not break the match.
+        assert_eq!(
+            device::model_from_hwid("HID\\VID_1532&PID_022B&REV_0200&MI_00\0HID\\VID_1532&PID_022B&MI_00"),
+            Some(Model::V2)
+        );
+        assert_eq!(
+            device::model_from_hwid(r"HID\VID_1532&PID_022B&REV_0200&MI_01&Col01"),
+            Some(Model::V2)
+        );
     }
 
     #[test]
     fn hwid_fails_open_when_only_one_marker_matches() {
         // Right VID, wrong PID: a different Razer device must never match.
-        assert!(!hwid_string_is_tartarus(r"\??\HID#VID_1532&PID_0000#..."));
+        assert_eq!(device::model_from_hwid(r"\??\HID#VID_1532&PID_0000#..."), None);
         // Wrong VID entirely (some other vendor's keyboard/mouse).
-        assert!(!hwid_string_is_tartarus(r"\??\HID#VID_046D&PID_C52B#..."));
+        assert_eq!(device::model_from_hwid(r"\??\HID#VID_046D&PID_C52B#..."), None);
+    }
+
+    #[test]
+    fn v2_main_keys_are_matched_only_without_e0() {
+        assert_eq!(classify_v2_stroke(ScanCode::Num1 as u16, false), V2Stroke::MainKey(0));
+        assert_eq!(classify_v2_stroke(ScanCode::LeftShift as u16, false), V2Stroke::MainKey(15));
+        assert_eq!(classify_v2_stroke(ScanCode::Space as u16, false), V2Stroke::MainKey(19));
+        // The same codes with E0 are different keys entirely.
+        assert_eq!(classify_v2_stroke(ScanCode::Num1 as u16, true), V2Stroke::Unhandled);
+        assert_eq!(classify_v2_stroke(ScanCode::Space as u16, true), V2Stroke::Unhandled);
+    }
+
+    #[test]
+    fn v2_fake_shifts_are_suppressed_and_everything_else_fails_open() {
+        assert_eq!(classify_v2_stroke(SCANCODE_FAKE_LSHIFT, true), V2Stroke::FakeShift);
+        assert_eq!(classify_v2_stroke(SCANCODE_FAKE_RSHIFT, true), V2Stroke::FakeShift);
+        // A real (non-E0) RShift is not a V2 main key -> forwarded.
+        assert_eq!(classify_v2_stroke(ScanCode::RightShift as u16, false), V2Stroke::Unhandled);
+        // Plain numpad digits (D-pad base codes without E0) -> forwarded,
+        // exactly like on the Pro.
+        assert_eq!(classify_v2_stroke(SCANCODE_UP, false), V2Stroke::Unhandled);
+        assert_eq!(classify_v2_stroke(ScanCode::Esc as u16, false), V2Stroke::Unhandled);
     }
 }

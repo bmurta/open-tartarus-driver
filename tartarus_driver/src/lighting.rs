@@ -1,11 +1,12 @@
 // LED lighting control (Razer "extended matrix" protocol, command_class
-// 0x0f) over the same Interface 2 ("Razer Control Device") razer_report
-// channel already used for the device-mode-3 analog-streaming unlock.
-// Protocol details are from a research pass over OpenRazer's driver source
-// (driver/razerchromacommon.c, razerkbd_driver.c, PR #2336/#2710) — see
-// docs/research_internal.md §4 for the full write-up and citations. NOT yet confirmed against real hardware by
-// us directly (unlike everything else in this driver) — this is the first
-// use of command_class 0x0f in this codebase.
+// 0x0f) over the same Interface 2 ("Razer Control Device", usage_page
+// 0x0001 / usage 0x0002) razer_report channel on both the Tartarus Pro and
+// the Tartarus V2. Protocol details are from a research pass over
+// OpenRazer's driver source (driver/razerchromacommon.c, razerkbd_driver.c,
+// PR #2336/#2710) — see docs/research_internal.md §4 for the full write-up
+// and citations. Verified on a real Tartarus V2 (2026-11-27) by reading the
+// device state back after the driver ran: "static" (exact RGB), "spectrum"
+// and brightness all apply as-is, with the same commands as on the Pro.
 //
 // Two things this file deliberately does NOT implement, both flagged as
 // future work in the research doc:
@@ -18,12 +19,13 @@
 //     command shape as what's here), just not exposed yet to keep the
 //     first configui lighting panel small.
 //
-// Tartarus-Pro-specific protocol quirk (per the research): lighting
-// commands use transaction_id 0x1f, NOT the 0x01 the existing device-mode
-// unlock command uses — those are two different, independently-confirmed
-// constants for two different command classes, not a typo.
+// Protocol note (per the research): matrix lighting commands use
+// transaction_id 0x1f on both the Pro and V2, NOT the 0x01 the Pro's
+// device-mode unlock command uses — those are two different, independently-
+// confirmed constants for two different command classes, not a typo.
 
 use crate::{eprintln, println};
+use std::time::{Duration, Instant};
 
 pub struct Color {
     pub r: u8,
@@ -90,8 +92,9 @@ fn effect_name(effect: &Effect) -> &'static str {
     }
 }
 
-/// Sends a razer_report Feature Report and logs the result: `on_success`
-/// (only evaluated if the send actually succeeds) for the success line, or
+/// Sends a razer_report Feature Report, waits for the device to finish
+/// processing it (see wait_for_response), and logs the result: `on_success`
+/// (only evaluated if the device confirms it) for the success line, or
 /// `WARNING: failed to send {what} command: {e}` on failure. Shared by every
 /// lighting-related command below (effect, brightness, profile-indicator
 /// LED) so this send-then-log shape only exists once. `what` feeds directly
@@ -100,9 +103,80 @@ fn effect_name(effect: &Effect) -> &'static str {
 /// effect"/"lighting brightness" call sites — both start with "lighting",
 /// matching USAGE.md's `WARNING: failed to send lighting ...`).
 fn send_control_command(ctrl: &hidapi::HidDevice, cmd: [u8; 91], what: &str, on_success: impl FnOnce() -> String) {
-    match ctrl.send_feature_report(&cmd) {
-        Ok(()) => println!("{}", on_success()),
+    if let Err(e) = ctrl.send_feature_report(&cmd) {
+        eprintln!("WARNING: failed to send {what} command: {e}");
+        return;
+    }
+    match wait_for_response(ctrl, &cmd) {
+        Ok(Confirmed::Yes) => println!("{}", on_success()),
+        Ok(Confirmed::Unreadable(e)) => println!("{} (sent; device response unreadable: {e})", on_success()),
         Err(e) => eprintln!("WARNING: failed to send {what} command: {e}"),
+    }
+}
+
+// razer_report status byte (razercommon.h), byte 1 of the response.
+const STATUS_SUCCESS: u8 = 0x02;
+const STATUS_FAILURE: u8 = 0x03;
+const STATUS_TIMEOUT: u8 = 0x04;
+const STATUS_NOT_SUPPORTED: u8 = 0x05;
+// Upper bound on how long one command may keep the caller waiting. A
+// Tartarus V2 answers well within a few ms; this only bounds a misbehaving
+// or busy device.
+const RESPONSE_TIMEOUT: Duration = Duration::from_millis(50);
+
+enum Confirmed {
+    Yes,
+    // The command was sent, but reading the response back failed — treated
+    // as "probably applied" (exactly the pre-v1.1 fire-and-forget behavior)
+    // rather than a failure.
+    Unreadable(hidapi::HidError),
+}
+
+/// Reads the razer_report response back until the device reports a final
+/// status for THIS command (class/cmd echoed), the way OpenRazer's
+/// razer_get_usb_response does.
+///
+/// Why this exists (found on a real Tartarus V2, 2026-11-27): the commands
+/// used to be fire-and-forget, sent back to back — effect, brightness, then
+/// the layer-indicator LED. The device reported each one as sent, yet the
+/// LED command was silently dropped (a read-back showed the LED unchanged),
+/// while the very same command sent on its own, or after waiting for the
+/// previous response, applied every time. The firmware evidently discards a
+/// command that arrives while it's still busy with the previous one. Waiting
+/// for each response serializes them, and as a bonus turns a rejected
+/// command (failure / not supported) into a real WARNING instead of a false
+/// "success" log line. Plausibly also why the indicator never lit on the
+/// Pro, whose startup sends the same back-to-back sequence.
+fn wait_for_response(ctrl: &hidapi::HidDevice, cmd: &[u8; 91]) -> Result<Confirmed, String> {
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    loop {
+        std::thread::sleep(Duration::from_millis(1));
+        let mut resp = [0u8; 91]; // resp[0] = report id 0, same layout as build_razer_cmd
+        match ctrl.get_feature_report(&mut resp) {
+            Ok(n) if n >= 9 => {
+                // Layout (see build_razer_cmd): [1]=status, [7]=class, [8]=cmd.
+                let ours = resp[7] == cmd[7] && resp[8] == cmd[8];
+                match resp[1] {
+                    STATUS_SUCCESS if ours => return Ok(Confirmed::Yes),
+                    STATUS_FAILURE if ours => return Err("the device reported failure (status 0x03)".into()),
+                    STATUS_TIMEOUT if ours => return Err("the device reported a timeout (status 0x04)".into()),
+                    STATUS_NOT_SUPPORTED if ours => {
+                        return Err("the device does not support this command (status 0x05)".into());
+                    }
+                    // 0x00 new / 0x01 busy, or still echoing an older
+                    // command: not done yet, keep polling.
+                    _ => {}
+                }
+            }
+            Ok(_) => {}
+            Err(e) => return Ok(Confirmed::Unreadable(e)),
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "no final response from the device within {} ms (busy?)",
+                RESPONSE_TIMEOUT.as_millis()
+            ));
+        }
     }
 }
 
@@ -129,25 +203,25 @@ pub fn apply(ctrl: &hidapi::HidDevice, lighting: &LightingConfig) {
 // Layer indicator: profile LEDs (command_class 0x03, "standard LED")
 // ===========================================================================
 //
-// The Tartarus Pro has 3 separate fixed-color indicator LEDs on its side
-// strip (red/green/blue), physically and protocol-wise independent of the
-// main 1x21 key matrix — a completely different command_class (0x03, not
-// the matrix's 0x0f), so toggling one never disrupts whatever main effect
-// (static/spectrum/breathing/etc.) is currently running. Used here to give
-// Hypershift a hardware status light: on while Layer1 is active, off for
-// Default. Research: docs/research_internal.md §5.
+// The keypad has 3 separate fixed-color keymap-indicator LEDs on its side
+// strip (red/green/blue, LED ids 0x0C/0x0D/0x0E), physically and
+// protocol-wise independent of the main 1x21 key matrix — a completely
+// different command_class (0x03, not the matrix's 0x0f), so toggling one
+// never disrupts whatever main effect (static/spectrum/breathing/etc.) is
+// currently running. Used here to give Hypershift a hardware status light:
+// on while a non-Default layer is active, off for Default. Research:
+// docs/research_internal.md §5.
 //
-// OpenRazer itself has never implemented these specifically for the
-// Tartarus Pro (its own merged PR left them as "will be added later"), so
-// unlike the matrix effects, this protocol is NOT independently confirmed
-// for this exact product — only for sibling devices (Tartarus Chroma/V2,
-// Orbweaver). Real-hardware testing (docs/research_internal.md §5.6) tried
-// both plausible transaction_id values — sibling devices' 0xFF, and the
-// matrix effects' Tartarus-Pro-specific 0x1f (current value below) — and
-// the command completes without error either way, but the LED never
-// visibly lights with either one. Whether this device even has this side
-// LED wired up at all is unconfirmed. Parked per DESIGN.md §6⑥; this code
-// is harmless (opt-in, default off) and left in place rather than removed.
+// Model differences:
+//   - Tartarus V2: a read-only hardware probe confirmed that all 3 indicator
+//     LEDs exist and report real state. OpenRazer drives the V2's profile
+//     LEDs with transaction_id 0xFF (`Model::V2.profile_led_txn()`).
+//   - Tartarus Pro: OpenRazer has never implemented these for the Pro (its
+//     merged PR left them as "will be added later"). Real-hardware testing
+//     (docs/research_internal.md §5.6) tried both 0xFF and 0x1f (default
+//     fallback below) — the command completes without error either way, but
+//     the LED never visibly lit on the Pro, so Pro support remains
+//     unverified.
 const LAYER_INDICATOR_TXN: u8 = 0x1f;
 const CLASS_STANDARD_LED: u8 = 0x03;
 const CMD_SET_LED_STATE: u8 = 0x00;
@@ -156,6 +230,10 @@ const CMD_SET_LED_STATE: u8 = 0x00;
 // often would be pointless wear with no benefit (the LED only needs to
 // reflect live state, never survive a power cycle on its own).
 const ARG_NOSTORE: u8 = 0x00;
+
+fn indicator_txn(model: Option<crate::device::Model>) -> u8 {
+    model.map_or(LAYER_INDICATOR_TXN, |m| m.profile_led_txn())
+}
 
 pub enum ProfileLedColor {
     Red,
@@ -195,19 +273,20 @@ pub struct LayerIndicatorConfig {
 }
 
 /// Sends a set-LED-state command for one profile indicator LED. Called from
-/// the main analog loop on every Hypershift active/inactive transition (see
+/// the driver loop on every Hypershift active/inactive transition (see
 /// run_driver in main.rs), using the same already-open Interface 2 handle as
 /// the startup unlock/effect commands. Failures are logged but non-fatal —
-/// exactly like the main lighting effect, this has no bearing on analog
+/// exactly like the main lighting effect, this has no bearing on keypad
 /// keys, D-pad, or Hypershift itself continuing to work correctly.
 pub fn set_layer_indicator(ctrl: &hidapi::HidDevice, color: &ProfileLedColor, on: bool) {
     let args = [ARG_NOSTORE, color.led_id(), on as u8];
-    let cmd = crate::build_razer_cmd(LAYER_INDICATOR_TXN, CLASS_STANDARD_LED, CMD_SET_LED_STATE, &args);
+    let txn = indicator_txn(crate::device::active());
+    let cmd = crate::build_razer_cmd(txn, CLASS_STANDARD_LED, CMD_SET_LED_STATE, &args);
     send_control_command(ctrl, cmd, "layer indicator LED", || {
         format!(
             "Layer indicator: {} LED {}.",
             color.name(),
-            if on { "on (Layer1 active)" } else { "off (Default layer)" }
+            if on { "on (non-Default layer active)" } else { "off (Default layer)" }
         )
     });
 }
@@ -253,6 +332,13 @@ mod tests {
             assert_eq!(color.name(), name);
         }
         assert!(ProfileLedColor::from_name("purple").is_none());
+    }
+
+    #[test]
+    fn indicator_txn_matches_model() {
+        assert_eq!(indicator_txn(None), LAYER_INDICATOR_TXN);
+        assert_eq!(indicator_txn(Some(crate::device::Model::Pro)), 0x1f);
+        assert_eq!(indicator_txn(Some(crate::device::Model::V2)), 0xff);
     }
 
     #[test]

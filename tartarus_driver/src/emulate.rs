@@ -13,6 +13,12 @@
 // guard), so unchanged depths are inert. That means this can just react to
 // one command at a time rather than re-polling a shared array continuously
 // — simpler, and behaviorally identical for what this tool is for.
+//
+// Tartarus V2: the `v2 <N> [down|up]` commands feed key edges straight into
+// v2keys::on_key_event — the exact function dpad.rs's Interception thread
+// calls for a real V2 key — so the V2 layer semantics (repeat swallowing,
+// held-across-Hyper-Shift, return-to-Default release/re-press) can be
+// watched end-to-end without a V2 or the Interception driver.
 
 use crate::vkname::vk_to_name;
 use crate::{config, eprintln, println, NUM_KEYS};
@@ -30,6 +36,9 @@ fn print_help() {
     println!("  hyper        tap the Hyper Response button: press then release");
     println!("  hyper down   hold the Hyper Response button down until \"hyper up\"");
     println!("  hyper up     release the Hyper Response button");
+    println!("  v2 <N>       Tartarus V2 (digital) key N: tap (DOWN then UP)");
+    println!("  v2 <N> down  Tartarus V2 key N DOWN (repeat it to emulate auto-repeat)");
+    println!("  v2 <N> up    Tartarus V2 key N UP");
     println!("  help         show this again");
     println!("  quit         exit");
 }
@@ -57,13 +66,35 @@ fn report_key_state(idx: usize, pressed_vk: &[Option<VIRTUAL_KEY>; NUM_KEYS]) {
 // main.rs for why. Detailed logging of what the edge actually did (layer
 // changed vs. modifier key sent) comes from on_trigger_edge itself
 // (hypershift.rs), not duplicated here.
+// Also pushes the edge to v2keys, exactly like dpad.rs's Alt handler does
+// after every Hyper Shift edge (a no-op unless a `v2` key is held).
 fn fire_hyper_edge(pressed: bool, pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEYS], start: Instant) {
     let before = crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst);
     crate::hypershift::on_trigger_edge(pressed);
+    crate::v2keys::sync_layer();
     let after = crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst);
     if before != 0 && after == 0 {
         crate::force_keyup_on_layer_change(pressed_vk, start);
     }
+}
+
+// `v2 <N> [down|up]`: one Tartarus V2 key edge (or a tap), through the same
+// v2keys::on_key_event the Interception thread uses. Returns false if the
+// arguments don't parse (nothing is sent in that case).
+fn handle_v2_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
+    let Some(idx) = args.next().and_then(parse_key_index) else {
+        return false;
+    };
+    match args.next() {
+        None => {
+            crate::v2keys::on_key_event(idx, false);
+            crate::v2keys::on_key_event(idx, true);
+        }
+        Some("down") => crate::v2keys::on_key_event(idx, false),
+        Some("up") => crate::v2keys::on_key_event(idx, true),
+        Some(_) => return false,
+    }
+    true
 }
 
 // Runs one line of input. Returns false when the emulator should exit.
@@ -94,6 +125,12 @@ fn handle_command(
                 Some(other) => println!(
                     "[emulate] unrecognized \"hyper {other}\" (expected \"down\", \"up\", or nothing for a tap)"
                 ),
+            }
+            return true;
+        }
+        "v2" => {
+            if !handle_v2_command(parts) {
+                println!("[emulate] usage: v2 <1-{NUM_KEYS}> [down|up] (got \"{line}\")");
             }
             return true;
         }
@@ -139,6 +176,7 @@ pub fn run_emulator() {
     print_help();
 
     let start = Instant::now();
+    crate::v2keys::set_epoch(start);
     let mut depths = [0u8; NUM_KEYS];
     let mut pressed_vk: [Option<VIRTUAL_KEY>; NUM_KEYS] = [None; NUM_KEYS];
 
@@ -161,6 +199,7 @@ pub fn run_emulator() {
             crate::send_key(vk, true);
         }
     }
+    crate::v2keys::shutdown();
     println!("[emulate] Done.");
 }
 
@@ -220,6 +259,15 @@ mod tests {
         // Out-of-range depth is rejected without touching state.
         assert!(handle_command("5 300", &mut depths, &mut pressed_vk, start));
         assert!(pressed_vk[4].is_none());
+
+        // Malformed `v2` commands are rejected before reaching v2keys (no
+        // SendInput) and keep the loop running. (Valid ones would really
+        // type — the V2 state machine itself is tested in v2keys.rs.)
+        assert!(!handle_v2_command("".split_whitespace()));
+        assert!(!handle_v2_command("0".split_whitespace()));
+        assert!(!handle_v2_command("21 down".split_whitespace()));
+        assert!(!handle_v2_command("5 sideways".split_whitespace()));
+        assert!(handle_command("v2 bogus", &mut depths, &mut pressed_vk, start));
 
         // "hyper down"/"hyper up" drive CURRENT_LAYER via the default config
         // (layer_switch + momentary), and force-release held keys on the
