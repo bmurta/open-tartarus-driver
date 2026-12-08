@@ -50,7 +50,10 @@
 //      helpers, exactly as before. On the Tartarus V2 this also covers its
 //      20 main keys: they are plain keystrokes on that model (no analog
 //      stream — see device.rs), so they are suppressed here and routed to
-//      v2keys.rs, which sends the configured key the same way.
+//      v2keys.rs, which sends the configured key the same way. On the
+//      Tartarus V2 Pro every keystroke (and wheel/middle-click) it sends is
+//      simply dropped: its keys are read from the analog stream, but on
+//      firmware 1.2 it also types its onboard keymap (W/A/S/D...).
 //   5. Anything else — a different device, or a hardware id we failed to
 //      read — is forwarded via ctx.send() completely unmodified. This is
 //      the single fail-open point for this whole subsystem.
@@ -215,6 +218,11 @@ fn classify_v2_stroke(raw_code: u16, extended: bool) -> V2Stroke {
 static V2_UNHANDLED_LOGGED: LazyLock<Mutex<HashSet<(u16, bool)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+// (scancode, E0) pairs typed by the Tartarus V2 Pro itself that were
+// blocked and already logged once (see handle_interception_keyboard).
+static V2PRO_BLOCKED_LOGGED: LazyLock<Mutex<HashSet<(u16, bool)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
 // Remapped keys currently held down (D-pad arrows / middle-click), so
 // main.rs's run_driver can force-release them at shutdown exactly like the
 // analog keys.
@@ -272,25 +280,7 @@ fn interception_device_model(ctx: &Interception, device: Device) -> Option<Model
     {
         return *known;
     }
-    // Windows device instance id strings are well under this length; sized
-    // generously (matches the upstream samples/hardwareid.cpp sample's
-    // 500-wchar_t / 1000-byte buffer).
-    let mut buf = [0u8; 2048];
-    let written = ctx.get_hardware_id(device, &mut buf) as usize;
-    // written >= buf.len() means the id was truncated (buffer too small):
-    // per the upstream sample's own check, that result must not be trusted.
-    if written == 0 || written >= buf.len() {
-        return None; // fail open: cannot read hardware id
-    }
-    // Hardware id is a null-terminated UTF-16LE string (same convention as
-    // the old Raw Input RIDI_DEVICENAME path).
-    let words: Vec<u16> = buf[..written]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    let name = String::from_utf16_lossy(&words)
-        .trim_end_matches('\0')
-        .to_string();
+    let name = hardware_id(ctx, device)?; // fail open: cannot read hardware id
     let model = device::model_from_hwid(&name);
     // Only log the actual hardware id string for the positively-identified
     // Tartarus: other devices' VID/PID/GUID paths are the user's unrelated
@@ -306,12 +296,76 @@ fn interception_device_model(ctx: &Interception, device: Device) -> Option<Model
              TARTARUS (Tartarus V2; its 20 main keys and D-pad/wheel/middle-click events will be \
              remapped)"
         ),
+        Some(Model::V2Pro) => println!(
+            "[dpad] Interception device {device} hardware id: {name} -> \
+             TARTARUS (Tartarus V2 Pro; the keystrokes it types itself — its onboard keymap — are \
+             blocked)"
+        ),
         None => println!("[dpad] Interception device {device} -> other device (never touched)"),
     }
     if let Ok(mut cache) = DPAD_DEVICE_CACHE.lock() {
         cache.insert(device, model);
     }
     model
+}
+
+// An Interception device's hardware id (a NUL-separated UTF-16LE
+// multi-string, decoded as is). None if it can't be read or came back
+// truncated.
+fn hardware_id(ctx: &Interception, device: Device) -> Option<String> {
+    // Windows device instance id strings are well under this length; sized
+    // generously (matches the upstream samples/hardwareid.cpp sample's
+    // 500-wchar_t / 1000-byte buffer).
+    let mut buf = [0u8; 2048];
+    let written = ctx.get_hardware_id(device, &mut buf) as usize;
+    // written >= buf.len() means the id was truncated (buffer too small):
+    // per the upstream sample's own check, that result must not be trusted.
+    if written == 0 || written >= buf.len() {
+        return None;
+    }
+    // Hardware id is a null-terminated UTF-16LE string (same convention as
+    // the old Raw Input RIDI_DEVICENAME path).
+    let words: Vec<u16> = buf[..written]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    Some(String::from_utf16_lossy(&words).trim_end_matches('\0').to_string())
+}
+
+// Logs a blocked V2 Pro keystroke the first time each (scancode, E0) pair
+// is seen, so run.log shows the keypad typing on its own without flooding.
+fn log_v2pro_blocked_once(raw_code: u16, extended: bool) {
+    let first_time = V2PRO_BLOCKED_LOGGED
+        .lock()
+        .map(|mut seen| seen.insert((raw_code, extended)))
+        .unwrap_or(false);
+    if first_time {
+        println!(
+            "[dpad] Tartarus V2 Pro typed scancode={raw_code:#04x}{} on its own (its onboard keymap) \
+             — blocked; your keymap is sent from the analog keys instead (logged once per scancode)",
+            if extended { " (E0)" } else { "" }
+        );
+    }
+}
+
+// Interception only gives a device a keyboard slot (1-10) when Windows adds
+// it and a slot is free, and doesn't seem to free slots on unplug: on
+// 2026-11-30, after the keypad had been replugged and firmware-updated, it
+// held only mouse slots until the next reboot. Without a keyboard slot its
+// onboard keystrokes can't be blocked, so say so instead of leaving W/A/S/D
+// leaking with no explanation.
+fn warn_if_v2pro_keyboard_unseen(ctx: &Interception) {
+    let seen = (1..=10).any(|device| {
+        hardware_id(ctx, device).and_then(|id| device::model_from_hwid(&id)) == Some(Model::V2Pro)
+    });
+    if !seen {
+        eprintln!(
+            "WARNING: Interception can't see the Tartarus V2 Pro's keyboard interfaces (no free \
+             keyboard slot — this happens after the keypad is unplugged/replugged or updated). Until \
+             you restart Windows, its keys will ALSO type the keypad's onboard keys (W/A/S/D on \
+             keys 09/14/15/16, and so on) next to your keymap."
+        );
+    }
 }
 
 // Logs an unhandled V2 stroke the first time each (scancode, E0) pair is
@@ -388,6 +442,19 @@ fn handle_interception_keyboard(
     let key_up = state.contains(KeyState::UP);
     let extended = state.contains(KeyState::E0);
 
+    // Tartarus V2 Pro: every keystroke it types itself is dropped, before
+    // the Alt/arrow handling below (those are Pro/V2 controls). Its keys,
+    // thumb buttons and Hypershift all reach main.rs over HID, so nothing
+    // from its keyboard collections is ever wanted — but on firmware 1.2 it
+    // keeps typing its onboard keymap even in device mode 3 (verified
+    // 2026-11-30: key08 typed Q next to the driver's "1"; keys 09/14/15/16
+    // = W/A/S/D moved the user's character), so without this every key
+    // does two things.
+    if model == Model::V2Pro {
+        log_v2pro_blocked_once(raw_code, extended);
+        return;
+    }
+
     if raw_code == SCANCODE_ALT {
         let key_down = !key_up;
         // Windows auto-repeats the held button's Alt DOWN; only real
@@ -440,6 +507,8 @@ fn handle_interception_keyboard(
 // Handles one received mouse stroke (wheel or middle button, per the filter
 // installed in run_interception_thread — nothing else is ever captured).
 // Same fail-open / suppress-and-remap structure as the keyboard handler.
+// The V2 Pro has no wheel; a wheel/middle stroke from it can only come from
+// its onboard keymap, so it is dropped like its keystrokes.
 #[allow(clippy::too_many_arguments)]
 fn handle_interception_mouse(
     ctx: &Interception,
@@ -450,10 +519,13 @@ fn handle_interception_mouse(
     x: i32,
     y: i32,
     information: u32,
-    from_tartarus: bool,
+    model: Option<Model>,
     dpad: &DpadKeymap,
 ) {
-    if !from_tartarus {
+    if model == Some(Model::V2Pro) {
+        return;
+    }
+    if model.is_none() {
         ctx.send(
             device,
             &[Stroke::Mouse {
@@ -540,6 +612,19 @@ fn handle_interception_mouse(
 // loud warning is printed instead — the Pro's message above stays
 // byte-for-byte unchanged (USAGE.md greps it).
 fn fall_back_to_hook_based_hypershift(cause: &str) {
+    // The V2 Pro's Hypershift button is read over HID (v2pro.rs), so the
+    // hook would only block every keyboard's Alt for nothing. Everything
+    // else keeps working; only the blocking of its onboard keystrokes is
+    // lost.
+    if device::active() == Some(Model::V2Pro) {
+        eprintln!(
+            "WARNING: {cause} (see README.md \"Known limitation / extra setup step\" for install steps). Tartarus V2 \
+             Pro: its keys will ALSO type the keypad's onboard keys (W/A/S/D on keys 09/14/15/16, \
+             and so on) next to your keymap — Interception is what blocks those. Keymap, thumb \
+             buttons, Hyper Shift and thumbstick keep working."
+        );
+        return;
+    }
     if device::active().is_some_and(Model::keys_require_interception) {
         eprintln!(
             "WARNING: {cause} (see README.md \"Known limitation / extra setup step\" for install steps). Tartarus V2: key/\
@@ -612,19 +697,28 @@ fn run_interception_thread() {
             MouseFilter::WHEEL | MouseFilter::MIDDLE_BUTTON_DOWN | MouseFilter::MIDDLE_BUTTON_UP,
         ),
     );
-    println!(
-        "Interception driver initialized: D-pad/wheel/middle-click remap + device-aware \
-         Hypershift running (Tartarus D-pad -> {}/{}/{}/{}, wheel -> {}/{}, middle-click -> {}). \
-         A real keyboard's Alt is never touched (fixed 2026-07-21 — see dpad.rs's \
-         handle_interception_keyboard for why this used to block real Alt+Tab).",
-        vkname::vk_to_name(cfg().dpad.left),
-        vkname::vk_to_name(cfg().dpad.up),
-        vkname::vk_to_name(cfg().dpad.right),
-        vkname::vk_to_name(cfg().dpad.down),
-        vkname::vk_to_name(cfg().dpad.wheel_up),
-        vkname::vk_to_name(cfg().dpad.wheel_down),
-        vkname::vk_to_name(cfg().dpad.middle_click),
-    );
+    if device::active() == Some(Model::V2Pro) {
+        println!(
+            "Interception driver initialized: keystrokes the Tartarus V2 Pro types by itself (its \
+             onboard keymap) are blocked, so only your config.toml keymap reaches Windows. A real \
+             keyboard is never touched."
+        );
+        warn_if_v2pro_keyboard_unseen(&ctx);
+    } else {
+        println!(
+            "Interception driver initialized: D-pad/wheel/middle-click remap + device-aware \
+             Hypershift running (Tartarus D-pad -> {}/{}/{}/{}, wheel -> {}/{}, middle-click -> {}). \
+             A real keyboard's Alt is never touched (fixed 2026-07-21 — see dpad.rs's \
+             handle_interception_keyboard for why this used to block real Alt+Tab).",
+            vkname::vk_to_name(cfg().dpad.left),
+            vkname::vk_to_name(cfg().dpad.up),
+            vkname::vk_to_name(cfg().dpad.right),
+            vkname::vk_to_name(cfg().dpad.down),
+            vkname::vk_to_name(cfg().dpad.wheel_up),
+            vkname::vk_to_name(cfg().dpad.wheel_down),
+            vkname::vk_to_name(cfg().dpad.middle_click),
+        );
+    }
     if device::active().is_some_and(Model::keys_require_interception) {
         println!(
             "Tartarus V2: its 20 main keys are remapped through Interception too (config.toml \
@@ -647,7 +741,6 @@ fn run_interception_thread() {
             continue;
         }
         let model = interception_device_model(&ctx, device);
-        let from_tartarus = model.is_some();
         let dpad = &cfg().dpad;
         match strokes[0] {
             Stroke::Keyboard {
@@ -671,7 +764,7 @@ fn run_interception_thread() {
                 x,
                 y,
                 information,
-                from_tartarus,
+                model,
                 dpad,
             ),
         }

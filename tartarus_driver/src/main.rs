@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 mod autostart;
+mod combo;
 mod config;
 mod configui;
 mod device;
@@ -12,10 +13,14 @@ mod dpad;
 mod emulate;
 mod hypershift;
 mod lighting;
+mod probe;
 mod targeting;
+mod thumbstick;
 mod tray;
 mod v2keys;
+mod v2pro;
 mod vkname;
+use combo::KeyBinding;
 use device::Model;
 use windows::Win32::Foundation::BOOL;
 use windows::Win32::System::Console::{FreeConsole, SetConsoleCtrlHandler};
@@ -229,7 +234,13 @@ fn set_cfg(new_cfg: config::DriverConfig) {
 // Confirmed 2026-07-18 (docs/reference/logs/keymap_log.txt): byte offset N == the number
 // printed on keycap N (identity mapping, no permutation).
 const ANALOG_REPORT_ID: u8 = 0x06;
-const NUM_KEYS: usize = 20;
+const PRO_KEYS: usize = 20;
+
+// Size of every keymap/per-key table: the most keys any supported model has
+// (Tartarus V2 Pro: 27 analog keys + its Keymap Cycle and Profile Cycle
+// thumb buttons as key28/key29). The Pro and V2 use the first 20
+// (device::Model::key_count); the rest are simply never pressed there.
+const NUM_KEYS: usize = 29;
 
 // Phase v1.0.5 (Hyper Shift redesign): the analog keymap now holds up to 3
 // layers (index 0 = Default, 1 = Layer1, 2 = Layer2) instead of two fixed
@@ -274,6 +285,15 @@ const TEST_KEYMAP: [VIRTUAL_KEY; NUM_KEYS] = [
     VIRTUAL_KEY(0x48), // key18 -> 'H'
     VIRTUAL_KEY(0x49), // key19 -> 'I'
     VIRTUAL_KEY(0x4A), // key20 -> 'J'
+    VIRTUAL_KEY(0x4B), // key21 -> 'K' (key21-key29: Tartarus V2 Pro only)
+    VIRTUAL_KEY(0x4C), // key22 -> 'L'
+    VIRTUAL_KEY(0x4D), // key23 -> 'M'
+    VIRTUAL_KEY(0x4E), // key24 -> 'N'
+    VIRTUAL_KEY(0x4F), // key25 -> 'O'
+    VIRTUAL_KEY(0x50), // key26 -> 'P'
+    VIRTUAL_KEY(0x51), // key27 -> 'Q'
+    VIRTUAL_KEY(0x52), // key28 -> 'R' (V2 Pro Keymap Cycle button)
+    VIRTUAL_KEY(0x53), // key29 -> 'S' (V2 Pro Profile Cycle button)
 ];
 
 // TEST/PLACEHOLDER Layer1 (Hypershift) keymap — not a real layout, just enough
@@ -300,6 +320,15 @@ const LAYER1_TEST_KEYMAP: [VIRTUAL_KEY; NUM_KEYS] = [
     VIRTUAL_KEY(0x81), // key18 -> F18
     VIRTUAL_KEY(0x82), // key19 -> F19
     VIRTUAL_KEY(0x83), // key20 -> F20
+    VIRTUAL_KEY(0x84), // key21 -> F21
+    VIRTUAL_KEY(0x85), // key22 -> F22
+    VIRTUAL_KEY(0x86), // key23 -> F23
+    VIRTUAL_KEY(0x87), // key24 -> F24
+    VIRTUAL_KEY(0x54), // key25 -> 'T' (no F25+)
+    VIRTUAL_KEY(0x55), // key26 -> 'U'
+    VIRTUAL_KEY(0x56), // key27 -> 'V'
+    VIRTUAL_KEY(0x57), // key28 -> 'W'
+    VIRTUAL_KEY(0x58), // key29 -> 'X'
 ];
 
 // TEST/PLACEHOLDER Layer2 (Hypershift toggle, 3rd layer) keymap — same
@@ -329,6 +358,15 @@ const LAYER2_TEST_KEYMAP: [VIRTUAL_KEY; NUM_KEYS] = [
     VIRTUAL_KEY(0x21), // key18 -> PAGEUP
     VIRTUAL_KEY(0x22), // key19 -> PAGEDOWN
     VIRTUAL_KEY(0x2D), // key20 -> INSERT
+    VIRTUAL_KEY(0x2E), // key21 -> DELETE
+    VIRTUAL_KEY(0x59), // key22 -> 'Y' (the named specials are used up)
+    VIRTUAL_KEY(0x5A), // key23 -> 'Z'
+    VIRTUAL_KEY(0x36), // key24 -> '6'
+    VIRTUAL_KEY(0x37), // key25 -> '7'
+    VIRTUAL_KEY(0x38), // key26 -> '8'
+    VIRTUAL_KEY(0x39), // key27 -> '9'
+    VIRTUAL_KEY(0x30), // key28 -> '0'
+    VIRTUAL_KEY(0x31), // key29 -> '1'
 ];
 
 // Set by console_ctrl_handler (Ctrl+C, Ctrl+Break, console window closed,
@@ -384,6 +422,13 @@ fn send_key(vk: VIRTUAL_KEY, key_up: bool) {
     targeting::send_key(vk, key_up);
 }
 
+// Tags every key this driver injects (KEYBDINPUT.dwExtraInfo), so the
+// Hyper Shift hook fallback (hypershift.rs) can tell the driver's own Alt —
+// an ALT+1 combo, or modifier_key mode — from a physical Alt press and let
+// it through instead of treating it as the Hyper Response button. Invisible
+// to applications ("TART" in ASCII).
+pub(crate) const INJECTED_MARKER: usize = 0x5441_5254;
+
 // The plain SendInput path (to whatever window is focused).
 pub(crate) fn send_input_raw(vk: VIRTUAL_KEY, key_up: bool) {
     let key_up_flag = if key_up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
@@ -401,7 +446,7 @@ pub(crate) fn send_input_raw(vk: VIRTUAL_KEY, key_up: bool) {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: INJECTED_MARKER,
             }
         }
         // Unchanged, hardware-verified path for every other key.
@@ -410,7 +455,7 @@ pub(crate) fn send_input_raw(vk: VIRTUAL_KEY, key_up: bool) {
             wScan: 0,
             dwFlags: key_up_flag,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: INJECTED_MARKER,
         },
     };
     let input = INPUT {
@@ -438,16 +483,17 @@ pub(crate) fn send_input_raw(vk: VIRTUAL_KEY, key_up: bool) {
 // driver loop and `emulate` mode (see emulate.rs) so both exercise this edge
 // exactly the same way.
 pub(crate) fn force_keyup_on_layer_change(
-    pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEYS],
+    pressed: &mut [Option<KeyBinding>; NUM_KEYS],
     start: Instant,
 ) {
-    for (i, slot) in pressed_vk.iter_mut().enumerate() {
-        if let Some(vk) = slot.take() {
-            send_key(vk, true);
+    for (i, slot) in pressed.iter_mut().enumerate() {
+        if let Some(binding) = slot.take() {
+            combo::release(binding);
             println!(
-                "[t={:>8.3}s] key{:02} UP   (forced: Hyper Shift layer changed)",
+                "[t={:>8.3}s] key{:02} UP   (forced: Hyper Shift layer changed) -> {}",
                 start.elapsed().as_secs_f64(),
-                i + 1
+                i + 1,
+                vkname::binding_to_name(binding)
             );
         }
     }
@@ -468,35 +514,39 @@ fn layer_name(layer: usize) -> String {
 // the real driver loop (fed from an actual HID read) and `emulate` mode (fed
 // from a synthetic depth array typed at a terminal — see emulate.rs), so
 // both exercise identical logic bit-for-bit.
+// `pressed[i]` holds the binding (key + any combo modifiers) key(i+1) was
+// pressed with, so its release always undoes exactly that.
 pub(crate) fn process_key_depths(
     depths: &[u8; NUM_KEYS],
     layer: usize,
-    pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEYS],
+    pressed: &mut [Option<KeyBinding>; NUM_KEYS],
     start: Instant,
 ) {
     for i in 0..NUM_KEYS {
         let depth = depths[i];
         let (t_on, t_off) = cfg().actuation.for_key(i);
-        if pressed_vk[i].is_none() && depth > t_on {
-            let vk = cfg().analog.layers[layer][i];
-            pressed_vk[i] = Some(vk);
-            send_key(vk, false);
+        if pressed[i].is_none() && depth > t_on {
+            let binding = cfg().analog.layers[layer][i];
+            pressed[i] = Some(binding);
+            combo::press(binding);
             println!(
-                "[t={:>8.3}s] key{:02} DOWN (depth={:#04x}, layer={})",
+                "[t={:>8.3}s] key{:02} DOWN (depth={:#04x}, layer={}) -> {}",
                 start.elapsed().as_secs_f64(),
                 i + 1,
                 depth,
-                layer_name(layer)
+                layer_name(layer),
+                vkname::binding_to_name(binding)
             );
         } else if depth < t_off
-            && let Some(vk) = pressed_vk[i].take()
+            && let Some(binding) = pressed[i].take()
         {
-            send_key(vk, true);
+            combo::release(binding);
             println!(
-                "[t={:>8.3}s] key{:02} UP   (depth={:#04x})",
+                "[t={:>8.3}s] key{:02} UP   (depth={:#04x}) -> {}",
                 start.elapsed().as_secs_f64(),
                 i + 1,
-                depth
+                depth,
+                vkname::binding_to_name(binding)
             );
         }
     }
@@ -565,24 +615,54 @@ fn open_analog_devices(api: &HidApi) -> Vec<(i32, hidapi::HidDevice)> {
 
 // The Razer control channel (razer_report feature reports: unlock, lighting,
 // layer indicator). Same interface (MI_02) and usage (page 0x0001 / usage
-// 0x0002) on the Pro and the V2, so only the PID differs — callers pass the
-// model's PID explicitly so a command meant for one model can never reach
-// the other.
-fn open_razer_control_device(api: &HidApi, pid: u16) -> Option<hidapi::HidDevice> {
+// 0x0002) on the Pro and the V2; MI_03 0x000C/0x0001 on the V2 Pro (see
+// Model::is_control_collection). Callers pass the model explicitly so a
+// command meant for one model can never reach another.
+fn open_razer_control_device(api: &HidApi, model: Model) -> Option<hidapi::HidDevice> {
     let info = api
         .device_list()
-        .find(|d| {
-            d.vendor_id() == device::VID && d.product_id() == pid && d.usage_page() == 0x0001 && d.usage() == 0x0002
-        })?
+        .find(|d| d.vendor_id() == device::VID && d.product_id() == model.pid() && model.is_control_collection(d))?
         .clone();
     match info.open_device(api) {
         Ok(d) => Some(d),
         Err(e) => {
-            let name = Model::from_pid(pid).map_or("Tartarus", Model::name);
-            eprintln!("[razer] {name} Interface 2 (Razer Control Device) open failed: {e}");
+            eprintln!("[razer] {} control interface (Razer Control Device) open failed: {e}", model.name());
             None
         }
     }
+}
+
+/// Sends one razer_report and returns the device's final response: status
+/// 0x02 (success) - 0x05 (not supported) echoing this command's class/cmd,
+/// polled the way lighting.rs's wait_for_response does. Err on a send/read
+/// failure or no final answer within 150 ms.
+pub(crate) fn razer_command(dev: &hidapi::HidDevice, txn: u8, class: u8, cmd: u8, args: &[u8]) -> Result<[u8; 91], String> {
+    let req = build_razer_cmd(txn, class, cmd, args);
+    dev.send_feature_report(&req).map_err(|e| format!("send failed: {e}"))?;
+    let deadline = Instant::now() + Duration::from_millis(150);
+    loop {
+        std::thread::sleep(Duration::from_millis(2));
+        let mut resp = [0u8; 91];
+        match dev.get_feature_report(&mut resp) {
+            Ok(n) if n >= 9 && (2..=5).contains(&resp[1]) && resp[7] == class && resp[8] == cmd => return Ok(resp),
+            Ok(_) => {}
+            Err(e) => return Err(format!("read-back failed: {e}")),
+        }
+        if Instant::now() >= deadline {
+            return Err("no final answer from the device within 150 ms".to_string());
+        }
+    }
+}
+
+/// Switches the device mode (class 0x00, cmd 0x04): 3 = stream raw analog
+/// key depths, 0 = normal. True if the device confirmed it.
+pub(crate) fn set_device_mode(ctrl: &hidapi::HidDevice, model: Model, mode: u8) -> bool {
+    matches!(razer_command(ctrl, model.mode_txn(), 0x00, 0x04, &[mode, 0x00]), Ok(resp) if resp[1] == 0x02)
+}
+
+/// The current device mode (class 0x00, cmd 0x84), if the device answers.
+pub(crate) fn get_device_mode(ctrl: &hidapi::HidDevice, model: Model) -> Option<u8> {
+    razer_command(ctrl, model.mode_txn(), 0x00, 0x84, &[0, 0]).ok().filter(|r| r[1] == 0x02).map(|r| r[9])
 }
 
 // Build an arbitrary razer_report (91 bytes incl. leading report-ID 0 byte).
@@ -625,6 +705,16 @@ fn main() {
         Some("sendto") => {
             let rest: Vec<String> = env::args().skip(2).collect();
             targeting::run_sendto(&rest);
+            return;
+        }
+        Some("probe") => {
+            // Ctrl+C must reach the probe's own cleanup (it may have put the
+            // device in analog mode), not kill the process outright.
+            unsafe {
+                let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), true);
+            }
+            let rest: Vec<String> = env::args().skip(2).collect();
+            probe::run_probe(&rest);
             return;
         }
         _ => {}
@@ -743,11 +833,25 @@ fn detect_model_or_exit(api: &HidApi) -> Model {
     model
 }
 
+// Where run_driver's loop reads key input from, per model.
+enum KeyInput {
+    // Tartarus Pro: report 0x06 (20 depths) on Interface 1.
+    Pro(Vec<(i32, hidapi::HidDevice)>),
+    // Tartarus V2 Pro: depth list, thumb buttons and gamepad (v2pro.rs).
+    V2Pro(v2pro::V2ProInput),
+    // Tartarus V2: its keys arrive on the Interception thread instead.
+    None,
+}
+
+// How often the V2 Pro's device mode is checked (and analog streaming
+// re-enabled if the keypad dropped out of it, e.g. after a USB reset).
+const V2_PRO_MODE_CHECK: Duration = Duration::from_secs(5);
+
 // The actual driver loop, shared by the normal (console) invocation and
-// `tray` mode. On the Tartarus Pro: analog-key-read + hysteresis +
-// SendInput. On the Tartarus V2 there is nothing to read here (its keys are
-// remapped on the Interception thread — dpad.rs/v2keys.rs), so the same loop
-// just keeps the config hot-reload, the layer-indicator LED and the
+// `tray` mode. On the Tartarus Pro and V2 Pro: analog-key-read + hysteresis
+// + SendInput. On the Tartarus V2 there is nothing to read here (its keys
+// are remapped on the Interception thread — dpad.rs/v2keys.rs), so the same
+// loop just keeps the config hot-reload, the layer-indicator LED and the
 // Ctrl+C/tray shutdown + cleanup running. `duration_secs` is ignored when
 // `run_forever` is true.
 fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64) {
@@ -758,11 +862,12 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // startup and mode 0 on exit; this is the *entire* lock/unlock mechanism —
     // no Synapse process needs to be running, we just need to send this once.
     // Tartarus V2: no analog stream exists, so no analog interface is opened
-    // (and no unlock is sent — see below).
-    let devices = if model.has_analog_keys() {
-        open_analog_devices(api)
-    } else {
-        Vec::new()
+    // (and no unlock is sent — see below). Tartarus V2 Pro: the same unlock
+    // (on its own control interface) starts its analog stream — v2pro.rs.
+    let mut input = match model {
+        Model::Pro => KeyInput::Pro(open_analog_devices(api)),
+        Model::V2Pro => KeyInput::V2Pro(v2pro::V2ProInput::open_or_exit(api)),
+        Model::V2 => KeyInput::None,
     };
 
     // Phase 4: load config.toml (or built-in placeholder defaults) once,
@@ -782,18 +887,34 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // every Hypershift press/release, using this same Interface 2 handle.
     // Opened for both models (lighting + layer indicator); only the PID
     // differs (see open_razer_control_device).
-    let ctrl = open_razer_control_device(api, model.pid());
+    let ctrl = open_razer_control_device(api, model);
     match &ctrl {
         Some(ctrl) => {
-            // Pro only. The V2 has no analog stream to unlock (its device
-            // mode already reads back as 0x00/normal) and must never be sent
-            // this command.
-            if model.needs_streaming_unlock() {
+            // Pro and V2 Pro. The V2 has no analog stream to unlock (its
+            // device mode already reads back as 0x00/normal) and must never
+            // be sent this command.
+            if model == Model::Pro {
+                // Byte-for-byte the hardware-verified Pro unlock, unchanged.
                 let cmd = build_razer_cmd(0x01, 0x00, 0x04, &[0x03, 0x00]);
                 match ctrl.send_feature_report(&cmd) {
                     Ok(()) => println!("Sent device-mode-3 unlock command to Interface 2."),
                     Err(e) => eprintln!("WARNING: failed to send unlock command: {e} (analog data may not flow)"),
                 }
+            } else if model.needs_streaming_unlock() {
+                if set_device_mode(ctrl, model, 0x03) {
+                    println!("{}: analog key streaming on (device mode 3 confirmed).", model.name());
+                } else {
+                    eprintln!(
+                        "WARNING: the {} did not confirm analog mode (device mode 3); its keys may not \
+                         work. Unplug and replug it, then restart the driver.",
+                        model.name()
+                    );
+                }
+            }
+            // The V2 Pro's thumbstick settings stored on the keypad
+            // ([thumbstick] stick/orientation; thumbstick.rs).
+            if let KeyInput::V2Pro(v2) = &mut input {
+                v2.sync_stick_settings(ctrl, model.mode_txn());
             }
             if let Some(lighting_cfg) = &cfg().lighting {
                 lighting::apply(ctrl, lighting_cfg);
@@ -815,15 +936,20 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     }
 
     if model.has_analog_keys() {
+        let opened = match &input {
+            KeyInput::Pro(devices) => devices.len(),
+            KeyInput::V2Pro(v2) => v2.collection_count(),
+            KeyInput::None => 0,
+        };
         if run_forever {
             println!(
-                "Opened {} HID interface(s). Running until Ctrl+C — press keys on the Tartarus Pro now.",
-                devices.len()
+                "Opened {opened} HID interface(s). Running until Ctrl+C — press keys on the {} now.",
+                model.name()
             );
         } else {
             println!(
-                "Opened {} HID interface(s). Running for {duration_secs}s — press keys on the Tartarus Pro now.",
-                devices.len()
+                "Opened {opened} HID interface(s). Running for {duration_secs}s — press keys on the {} now.",
+                model.name()
             );
         }
     } else {
@@ -857,7 +983,12 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // Interception isn't installed/running. On the Tartarus V2 this thread
     // is also what remaps the 20 main keys (v2keys.rs) — without
     // Interception they type their onboard defaults (dpad.rs warns loudly).
+    // The V2 Pro has no D-pad or wheel and reports its keys and Hypershift
+    // button on HID collections read right here; on it this thread only
+    // blocks the onboard keymap it types on its own (firmware 1.2), and
+    // never falls back to the hook (which would block every Alt).
     dpad::spawn_interception_thread();
+    let mut last_mode_check = Instant::now();
 
     // NOTE: reading these HidDevice handles from a *different* thread than the
     // one that opened them silently returned zero reports in testing on
@@ -865,13 +996,14 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // on the opening thread. So for now this stays single-threaded: read +
     // hysteresis + SendInput all happen in the same loop. Revisit docs/DESIGN.md's
     // two-thread split later if this turns out to matter for latency.
-    // Per-key "logically down" tracking. Some(vk) = down, storing the VK that
-    // was actually sent at press time, so KeyUp (normal, forced-by-layer-exit,
-    // or forced-at-shutdown) always releases under the keymap the key was
-    // pressed with, even if the layer changed in between.
+    // Per-key "logically down" tracking. Some(binding) = down, storing the
+    // key (and any combo modifiers) actually sent at press time, so KeyUp
+    // (normal, forced-by-layer-exit, or forced-at-shutdown) always releases
+    // under the keymap the key was pressed with, even if the layer changed in
+    // between.
     // (Always empty on the V2 — `devices` is — so every use of it below is a
     // harmless no-op there; the V2's held keys live in v2keys.rs.)
-    let mut pressed_vk: [Option<VIRTUAL_KEY>; NUM_KEYS] = [None; NUM_KEYS];
+    let mut pressed: [Option<KeyBinding>; NUM_KEYS] = [None; NUM_KEYS];
     let mut layer_prev: usize = 0;
     let deadline = Duration::from_secs(duration_secs);
     let mut buf = [0u8; 64];
@@ -906,13 +1038,21 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
                         // key had may no longer be valid under the new
                         // config: force a clean reset, same spirit as the
                         // "returned to Default" edge below.
-                        force_keyup_on_layer_change(&mut pressed_vk, start);
+                        force_keyup_on_layer_change(&mut pressed, start);
                         hypershift::CURRENT_LAYER.store(0, Ordering::SeqCst);
                         // Same reset for any held Tartarus V2 key (after the
                         // layer reset, so v2keys takes Default as its new
                         // baseline rather than seeing a return-to-Default).
                         v2keys::release_all();
+                        // And any key the V2 Pro's thumbstick is holding (its
+                        // mode or keys may have changed).
+                        if let KeyInput::V2Pro(v2) = &mut input {
+                            v2.release_stick_keys();
+                        }
                         if let Some(ctrl) = &ctrl {
+                            if let KeyInput::V2Pro(v2) = &mut input {
+                                v2.sync_stick_settings(ctrl, model.mode_txn());
+                            }
                             if let Some(lighting_cfg) = &cfg().lighting {
                                 lighting::apply(ctrl, lighting_cfg);
                             }
@@ -966,27 +1106,52 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
         // succession (e.g. "1" then "6") instead of a clean switch —
         // reverted back to this narrower, originally-verified condition.
         if layer_prev != 0 && layer == 0 {
-            force_keyup_on_layer_change(&mut pressed_vk, start);
+            force_keyup_on_layer_change(&mut pressed, start);
         }
         layer_prev = layer;
 
-        for (_interface, device) in &devices {
-            if let Ok(len) = device.read(&mut buf) {
-                if len < 1 + NUM_KEYS || buf[0] != ANALOG_REPORT_ID {
-                    continue;
+        match &mut input {
+            KeyInput::Pro(devices) => {
+                for (_interface, device) in devices.iter() {
+                    if let Ok(len) = device.read(&mut buf) {
+                        if len < 1 + PRO_KEYS || buf[0] != ANALOG_REPORT_ID {
+                            continue;
+                        }
+                        let mut depths = [0u8; NUM_KEYS];
+                        depths[..PRO_KEYS].copy_from_slice(&buf[1..1 + PRO_KEYS]);
+                        process_key_depths(&depths, layer, &mut pressed, start);
+                    }
                 }
-                let depths: [u8; NUM_KEYS] = buf[1..1 + NUM_KEYS].try_into().unwrap();
-                process_key_depths(&depths, layer, &mut pressed_vk, start);
             }
+            KeyInput::V2Pro(v2) => {
+                v2.poll(layer, &mut pressed, start);
+                // Re-enable analog streaming if the keypad dropped out of it.
+                if last_mode_check.elapsed() >= V2_PRO_MODE_CHECK
+                    && let Some(ctrl) = &ctrl
+                {
+                    last_mode_check = Instant::now();
+                    if let Some(mode) = get_device_mode(ctrl, model)
+                        && mode != 0x03
+                    {
+                        let ok = set_device_mode(ctrl, model, 0x03);
+                        println!(
+                            "{}: device mode was {mode}, switched back to analog mode 3 ({}).",
+                            model.name(),
+                            if ok { "confirmed" } else { "NOT confirmed" }
+                        );
+                    }
+                }
+            }
+            KeyInput::None => {}
         }
         std::thread::sleep(tick);
     }
 
     // Safety: force-release any key still held when the loop ends so we
     // never leave a stuck key pressed on the OS.
-    for slot in pressed_vk.iter_mut() {
-        if let Some(vk) = slot.take() {
-            send_key(vk, true);
+    for slot in pressed.iter_mut() {
+        if let Some(binding) = slot.take() {
+            combo::release(binding);
         }
     }
     dpad::release_held_dpad_test_keys();
@@ -994,6 +1159,18 @@ fn run_driver(api: &HidApi, model: Model, run_forever: bool, duration_secs: u64)
     // v2keys ignore any key pressed in the last moments before the process
     // exits, which would otherwise be sent down and never released.
     v2keys::shutdown();
+    if let KeyInput::V2Pro(v2) = &mut input {
+        v2.release_stick_keys();
+        // Back to the keypad's own onboard behavior right away (it would also
+        // drop analog mode by itself once this process exits).
+        if let Some(ctrl) = &ctrl {
+            let ok = set_device_mode(ctrl, model, 0x00);
+            println!("{}: back to normal mode ({}).", model.name(), if ok { "confirmed" } else { "not confirmed" });
+        }
+    }
+    // Any combo modifier still held (e.g. Hyper Shift's modifier_key while
+    // the button is down).
+    combo::release_all();
     // Anything still held on a [targeting] background route.
     targeting::release_all();
 

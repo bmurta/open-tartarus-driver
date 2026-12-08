@@ -90,6 +90,13 @@
     flex: 1 1 auto;
     min-width: 0;
   }
+  .key-picker .key-mod {
+    flex: 0 0 auto;
+    width: auto;
+  }
+  /* The keys table has a modifier + category + key picker in each of its 3
+     layer columns, which doesn't fit the usual panel width. */
+  #panel-keys { max-width: 1180px; }
   th.layer-col-unreachable,
   td.layer-col-unreachable {
     opacity: 0.4;
@@ -256,6 +263,7 @@
       </thead>
       <tbody id="analog-body"></tbody>
     </table>
+    <p class="hint" data-i18n-html="hintKeysHtml"></p>
   </div>
 
   <div class="panel" id="panel-sensitivity">
@@ -293,7 +301,7 @@
     <p class="hint" data-i18n-html="hintCalibrationHtml"></p>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="panel-dpad">
     <h2 data-i18n="panelDpad">D-pad</h2>
     <div class="grid4">
       <div class="field"><label data-i18n="labelLeft">Left</label><div id="slot-dpad-left"></div></div>
@@ -303,7 +311,55 @@
     </div>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="panel-thumbstick" hidden>
+    <h2 data-i18n="panelThumbstick">Thumbstick</h2>
+    <div class="grid4">
+      <div class="field">
+        <label data-i18n="labelStickMode">Mode</label>
+        <select id="thumbstick-mode">
+          <option value="analog" data-i18n="optStickAnalog">Analog (controller stick)</option>
+          <option value="keys" data-i18n="optStickKeys">Keys (like a D-pad)</option>
+        </select>
+      </div>
+      <div class="field stick-analog-field">
+        <label data-i18n="labelStickSide">Controller stick</label>
+        <select id="thumbstick-stick">
+          <option value="keypad" data-i18n="optStickKeypad">Keep the keypad's setting</option>
+          <option value="left" data-i18n="optStickLeft">Left stick</option>
+          <option value="right" data-i18n="optStickRight">Right stick</option>
+        </select>
+      </div>
+      <div class="field stick-analog-field">
+        <label data-i18n="labelStickOrientation">Orientation</label>
+        <select id="thumbstick-orientation">
+          <option value="keypad" data-i18n="optStickKeypad">Keep the keypad's setting</option>
+          <option value="rotated" data-i18n="optOrientationRotated">Rotated (up is up)</option>
+          <option value="default" data-i18n="optOrientationDefault">Default (as mounted)</option>
+        </select>
+      </div>
+      <div class="field stick-keys-field"><label data-i18n="labelUp">Up</label><div id="slot-thumbstick-up"></div></div>
+      <div class="field stick-keys-field"><label data-i18n="labelDown">Down</label><div id="slot-thumbstick-down"></div></div>
+      <div class="field stick-keys-field"><label data-i18n="labelLeft">Left</label><div id="slot-thumbstick-left"></div></div>
+      <div class="field stick-keys-field"><label data-i18n="labelRight">Right</label><div id="slot-thumbstick-right"></div></div>
+      <div class="field stick-keys-field"><label data-i18n="labelStickClick">Click (press in)</label><div id="slot-thumbstick-click"></div></div>
+      <div class="field stick-keys-field">
+        <label data-i18n="labelStickDeadzone">Push needed (%)</label>
+        <input type="number" id="thumbstick-deadzone" min="10" max="90">
+      </div>
+      <div class="field stick-keys-field">
+        <label data-i18n="labelStickRotate">Rotation</label>
+        <select id="thumbstick-rotate">
+          <option value="0">0°</option>
+          <option value="90">90°</option>
+          <option value="180">180°</option>
+          <option value="270">270°</option>
+        </select>
+      </div>
+    </div>
+    <p class="hint" data-i18n-html="hintThumbstickHtml"></p>
+  </div>
+
+  <div class="panel" id="panel-wheel">
     <h2 data-i18n="panelWheel">Wheel / Middle Click</h2>
     <div class="grid4">
       <div class="field"><label data-i18n="labelWheelUp">Wheel Up</label><div id="slot-wheel-up"></div></div>
@@ -422,17 +478,23 @@ const I18N = {
   en: {
     pageTitle: "Tartarus Pro Key Remap Settings",
     pageTitleV2: "Tartarus V2 Key Remap Settings",
+    pageTitleV2Pro: "Tartarus V2 Pro Key Remap Settings",
     detectedDevicePrefix: "Detected device: ",
     noDeviceDetected: "No Tartarus detected",
     subtitleHtml: 'Saving overwrites <code>config.toml</code>. If <code>tartarus_driver</code> is already running, it picks up the change automatically within about a second — no restart needed (this page itself never reads keystrokes).',
     panelAnalog: "Analog Keys (20 keys)",
     panelKeysV2: "Keys (20 keys)",
+    panelKeysV2Pro: "Analog Keys (27 keys + 2 thumb buttons)",
+    keyNoteKeymapCycle: "Keymap Cycle button",
+    keyNoteProfileCycle: "Profile Cycle button",
     thKey: "Key",
     thDefaultLayer: "Default Layer",
     thLayer1: "Layer1",
     thLayer2: "Layer2",
     catBasic: "Basic",
     catMedia: "Media Control",
+    labelModifier: "Modifier",
+    hintKeysHtml: 'To send a key combo, pick a modifier in front of the key: <b>Ctrl+</b> and <b>1</b> sends Ctrl+1. The combo stays held for as long as you hold the keypad key, just like on a keyboard — so any other key you press meanwhile gets the modifier too. Media keys can\'t have modifiers. Combos sent to a background window (Target Windows, below) only work if that program reads modifiers from its window messages; test it first with <code>tartarus_driver sendto Wow.exe CTRL+1</code>.',
     panelHypershift: "Hyper Shift",
     labelHypershiftMode: "Mode",
     optModeLayerSwitch: "Layout Switch",
@@ -442,7 +504,7 @@ const I18N = {
     optStyleToggle: "Toggle (press to cycle)",
     labelHypershiftLayerCount: "Layers",
     labelHypershiftModifierKey: "Modifier Key",
-    hintHypershiftHtml: 'Controls what the physical "Hyper Response" thumb button does. <b>Layout Switch</b> uses it to switch which of the 20-key remap table\'s columns below is active: <b>Momentary</b> (default) behaves as before — held selects Layer1, released returns to Default. <b>Toggle</b> instead advances one layer every press (Default → Layer1 → Layer2 → Default… for 3 layers, or Default ↔ Layer1 for 2), and ignores release. <b>Modifier Key</b> disables layer switching entirely and just sends the chosen key (default Alt) on press/release, like any other key. Layer columns that aren\'t currently reachable are shown hatched below. The "Layer Indicator" panel further down reflects the active layer only in Layout Switch mode.',
+    hintHypershiftHtml: 'Controls what the physical "Hyper Response" thumb button does. <b>Layout Switch</b> uses it to switch which of the key remap table\'s columns below is active: <b>Momentary</b> (default) behaves as before — held selects Layer1, released returns to Default. <b>Toggle</b> instead advances one layer every press (Default → Layer1 → Layer2 → Default… for 3 layers, or Default ↔ Layer1 for 2), and ignores release. <b>Modifier Key</b> disables layer switching entirely and just sends the chosen key (default Alt) on press/release, like any other key. Layer columns that aren\'t currently reachable are shown hatched below. The "Layer Indicator" panel further down reflects the active layer only in Layout Switch mode.',
     panelSensitivity: "Sensitivity (Actuation Point)",
     labelTOn: "Default t_on (press threshold, deeper)",
     labelTOff: "Default t_off (release threshold, shallower)",
@@ -461,6 +523,21 @@ const I18N = {
     labelRight: "Right",
     labelDown: "Down",
     panelWheel: "Wheel / Middle Click",
+    panelThumbstick: "Thumbstick",
+    labelStickMode: "Mode",
+    optStickAnalog: "Analog (controller stick)",
+    optStickKeys: "Keys (like a D-pad)",
+    labelStickClick: "Click (press in)",
+    labelStickSide: "Controller stick",
+    optStickKeypad: "Keep the keypad's setting",
+    optStickLeft: "Left stick",
+    optStickRight: "Right stick",
+    labelStickOrientation: "Orientation",
+    optOrientationRotated: "Rotated (up is up)",
+    optOrientationDefault: "Default (as mounted)",
+    labelStickDeadzone: "Push needed (%)",
+    labelStickRotate: "Extra rotation",
+    hintThumbstickHtml: '<b>Analog</b> (default) leaves the stick\'s input alone: to Windows and games it is an Xbox controller stick. <b>Controller stick</b> picks which one — most games move your character with the <b>Left stick</b> — and <b>Orientation</b> whether pushing it up reads as up (<b>Rotated</b>) or, the way the stick is mounted, as right (<b>Default</b>). Both are saved on the keypad itself (they need firmware 1.2 or newer; the driver only writes them when they differ). <b>Keys</b> makes the stick hold keys instead, like the old Tartarus D-pad — a diagonal holds two (e.g. W+D), and the keypad\'s orientation is corrected for automatically. <b>Push needed</b> is how far it must be pushed before a key goes down; <b>Extra rotation</b> turns the directions further, if you hold the keypad another way. In Keys mode, games that read controllers still see the stick too (World of Warcraft ignores controllers unless its gamepad option is on).',
     labelWheelUp: "Wheel Up",
     labelWheelDown: "Wheel Down",
     labelMiddleClick: "Middle Click",
@@ -499,7 +576,7 @@ const I18N = {
     btnRefreshWindows: "Refresh",
     btnAddTargetRow: "Add empty row",
     btnRemoveTarget: "Remove",
-    hintTargetingHtml: 'When this is on and one of these windows is open, the keypad types <b>only into it</b> — even while you\'re in another window, like a browser. The window you\'re actually in gets nothing from the keypad (your real keyboard is never affected). If none of them is open, the keypad works normally. If the target is the window you\'re in, keys are sent the normal way. <b>Program</b> is the file name (<code>Wow.exe</code>), or a folder plus file name to tell programs with the same name apart: every World of Warcraft edition runs <code>Wow.exe</code>, so use <code>_retail_\\Wow.exe</code> or <code>_forever_\\Wow.exe</code> to pick one. Without broadcast, each key goes to one window: the focused target, or else the one you used last. Media/volume keys always work system-wide. Only programs that read keys from their window messages react in the background (World of Warcraft does; most modern shooters don\'t). Shift/Ctrl/Alt combos may not register in a background window. A program running as administrator only receives keys if Tartarus Driver also runs as administrator. Test a program first: <code>tartarus_driver sendto Wow.exe 1</code>.',
+    hintTargetingHtml: 'When this is on and one of these windows is open, the keypad types <b>only into it</b> — even while you\'re in another window, like a browser. The window you\'re actually in gets nothing from the keypad (your real keyboard is never affected). If none of them is open, the keypad works normally. If the target is the window you\'re in, keys are sent the normal way. <b>Program</b> is the file name (<code>Wow.exe</code>), or a folder plus file name to tell programs with the same name apart: every World of Warcraft edition runs <code>Wow.exe</code>, so use <code>_retail_\\Wow.exe</code> or <code>_forever_\\Wow.exe</code> to pick one. Without broadcast, each key goes to one window: the focused target, or else the one you used last. Media/volume keys always work system-wide. Only programs that read keys from their window messages react in the background (World of Warcraft does; most modern shooters don\'t). Shift/Ctrl/Alt combos may not register in a background window. A program running as administrator only receives keys if Tartarus Driver also runs as administrator. Test a program first: <code>tartarus_driver sendto Wow.exe 1</code> (or <code>CTRL+1</code> for a combo).',
     hintTargetingBroadcastHtml: '<b>Broadcast and World of Warcraft:</b> Blizzard\'s rules forbid software that copies one keypress to several game clients ("input broadcasting"), with warnings, suspensions or bans as the penalty. That covers every Blizzard WoW edition. Sending keys to <i>one</i> background WoW window is not broadcasting, but whether Blizzard is fine with it is your call.',
     btnSave: "Save",
     statusSaving: "Saving...",
@@ -521,17 +598,23 @@ const I18N = {
   ja: {
     pageTitle: "Tartarus Pro キーリマップ設定",
     pageTitleV2: "Tartarus V2 キーリマップ設定",
+    pageTitleV2Pro: "Tartarus V2 Pro キーリマップ設定",
     detectedDevicePrefix: "検出されたデバイス: ",
     noDeviceDetected: "Tartarus が検出されていません",
     subtitleHtml: '保存すると <code>config.toml</code> を上書きします。<code>tartarus_driver</code> が既に動いていれば、約1秒以内に自動的に反映されます(再起動不要。このページ自体はキー入力を監視しません)。',
     panelAnalog: "アナログキー (20キー)",
     panelKeysV2: "キー (20キー)",
+    panelKeysV2Pro: "アナログキー (27キー + 親指ボタン2個)",
+    keyNoteKeymapCycle: "キーマップ切替ボタン",
+    keyNoteProfileCycle: "プロファイル切替ボタン",
     thKey: "キー",
     thDefaultLayer: "通常レイヤー",
     thLayer1: "Layer1",
     thLayer2: "Layer2",
     catBasic: "基本",
     catMedia: "メディア操作",
+    labelModifier: "修飾キー",
+    hintKeysHtml: 'キーの組み合わせ(コンボ)を送るには、キーの前で修飾キーを選びます: <b>Ctrl+</b> と <b>1</b> で Ctrl+1 を送信します。キーパッドのキーを押している間はコンボも押されたままになります(キーボードと同じなので、その間に押した他のキーにも修飾キーが掛かります)。メディアキーには修飾キーを付けられません。バックグラウンドのウィンドウ(下の「送信先ウィンドウ」)へのコンボは、そのプログラムがウィンドウメッセージから修飾キーを読む場合のみ効きます。まず <code>tartarus_driver sendto Wow.exe CTRL+1</code> で試してください。',
     panelHypershift: "ハイパーシフト",
     labelHypershiftMode: "モード",
     optModeLayerSwitch: "レイアウト切替",
@@ -541,7 +624,7 @@ const I18N = {
     optStyleToggle: "トグル(押すたびに切替)",
     labelHypershiftLayerCount: "レイヤー数",
     labelHypershiftModifierKey: "修飾キー",
-    hintHypershiftHtml: '物理的な「Hyper Response」親指ボタンの動作を設定する。<b>レイアウト切替</b>を選ぶと、下の20キー割り当て表のどの列が有効になるかをこのボタンで切り替える: <b>モーメンタリ</b>(既定)は従来どおり — 押している間はLayer1、離すと通常レイヤーに戻る。<b>トグル</b>は押すたびに1レイヤーずつ進む(3レイヤーなら 通常→Layer1→Layer2→通常…、2レイヤーなら 通常⇔Layer1)。離す動作は無視される。<b>修飾キー</b>を選ぶとレイアウト切替は一切行わず、選択したキー(既定はAlt)を押下/解放時にそのまま送信する、通常のキーと同じ動作になる。現在の設定では到達できないレイヤー列は下でハッチング表示される。さらに下の「レイヤーインジケータ」パネルは、レイアウト切替モードの時のみ現在のレイヤーを反映する。',
+    hintHypershiftHtml: '物理的な「Hyper Response」親指ボタンの動作を設定する。<b>レイアウト切替</b>を選ぶと、下のキー割り当て表のどの列が有効になるかをこのボタンで切り替える: <b>モーメンタリ</b>(既定)は従来どおり — 押している間はLayer1、離すと通常レイヤーに戻る。<b>トグル</b>は押すたびに1レイヤーずつ進む(3レイヤーなら 通常→Layer1→Layer2→通常…、2レイヤーなら 通常⇔Layer1)。離す動作は無視される。<b>修飾キー</b>を選ぶとレイアウト切替は一切行わず、選択したキー(既定はAlt)を押下/解放時にそのまま送信する、通常のキーと同じ動作になる。現在の設定では到達できないレイヤー列は下でハッチング表示される。さらに下の「レイヤーインジケータ」パネルは、レイアウト切替モードの時のみ現在のレイヤーを反映する。',
     panelSensitivity: "感度 (アクチュエーションポイント)",
     labelTOn: "既定値 t_on (押下判定・深く)",
     labelTOff: "既定値 t_off (解放判定・浅く)",
@@ -560,6 +643,21 @@ const I18N = {
     labelRight: "右",
     labelDown: "下",
     panelWheel: "ホイール / 中クリック",
+    panelThumbstick: "サムスティック",
+    labelStickMode: "モード",
+    optStickAnalog: "アナログ(コントローラーのスティック)",
+    optStickKeys: "キー(十字キーのように)",
+    labelStickClick: "クリック(押し込み)",
+    labelStickSide: "コントローラーのスティック",
+    optStickKeypad: "キーパッドの設定のまま",
+    optStickLeft: "左スティック",
+    optStickRight: "右スティック",
+    labelStickOrientation: "向き",
+    optOrientationRotated: "回転(上に倒すと上)",
+    optOrientationDefault: "デフォルト(取り付けどおり)",
+    labelStickDeadzone: "反応する倒し量 (%)",
+    labelStickRotate: "追加の回転",
+    hintThumbstickHtml: '<b>アナログ</b>(既定)はスティックの入力に手を加えません。Windowsやゲームからは Xbox コントローラーのスティックに見えます。<b>コントローラーのスティック</b>でどちらのスティックにするかを選びます(多くのゲームではキャラクター移動は<b>左スティック</b>)。<b>向き</b>は、上に倒すと「上」になる<b>回転</b>か、取り付けどおり「右」になる<b>デフォルト</b>かを選びます。どちらもキーパッド本体に保存されます(ファームウェア1.2以降が必要。ドライバは値が違うときだけ書き込みます)。<b>キー</b>にすると、旧Tartarusの十字キーのようにキーを押し続けます(斜めなら2つ、例: W+D)。キーパッドの向きは自動で補正されます。<b>反応する倒し量</b>はキーが押されるまでに倒す量です。<b>追加の回転</b>は、キーパッドを別の向きで持つ場合に方向をさらに回します。キーモードでも、コントローラーを読むゲームにはスティックがそのまま見えます(World of Warcraft はゲームパッド設定をオンにしない限りコントローラーを無視します)。',
     labelWheelUp: "ホイール上",
     labelWheelDown: "ホイール下",
     labelMiddleClick: "中クリック",
@@ -598,7 +696,7 @@ const I18N = {
     btnRefreshWindows: "更新",
     btnAddTargetRow: "空の行を追加",
     btnRemoveTarget: "削除",
-    hintTargetingHtml: 'オンにしてこれらのウィンドウのどれかが開いていると、キーパッドの入力は<b>そのウィンドウだけ</b>に送られます — ブラウザなど別のウィンドウを使っている間もです。実際に操作中のウィンドウにはキーパッドの入力は届きません(本物のキーボードには一切影響しません)。どれも開いていなければ通常どおり動作します。送信先が操作中のウィンドウなら通常の方法で送ります。<b>プログラム</b>はファイル名(<code>Wow.exe</code>)、または同名のプログラムを区別するためのフォルダ+ファイル名です。World of Warcraftはどのエディションも<code>Wow.exe</code>なので、<code>_retail_\\Wow.exe</code>や<code>_forever_\\Wow.exe</code>で一方を指定できます。ブロードキャストなしでは各キーは1つのウィンドウ(操作中の送信先、なければ最後に使った送信先)に送られます。メディア/音量キーは常にシステム全体に効きます。バックグラウンドで反応するのは、ウィンドウメッセージからキーを読むプログラムだけです(World of Warcraftは対応、最近のFPSの多くは非対応)。Shift/Ctrl/Altとの組み合わせはバックグラウンドのウィンドウでは効かない場合があります。管理者として実行中のプログラムには、Tartarus Driverも管理者として実行しないと送れません。まずは <code>tartarus_driver sendto Wow.exe 1</code> で試してください。',
+    hintTargetingHtml: 'オンにしてこれらのウィンドウのどれかが開いていると、キーパッドの入力は<b>そのウィンドウだけ</b>に送られます — ブラウザなど別のウィンドウを使っている間もです。実際に操作中のウィンドウにはキーパッドの入力は届きません(本物のキーボードには一切影響しません)。どれも開いていなければ通常どおり動作します。送信先が操作中のウィンドウなら通常の方法で送ります。<b>プログラム</b>はファイル名(<code>Wow.exe</code>)、または同名のプログラムを区別するためのフォルダ+ファイル名です。World of Warcraftはどのエディションも<code>Wow.exe</code>なので、<code>_retail_\\Wow.exe</code>や<code>_forever_\\Wow.exe</code>で一方を指定できます。ブロードキャストなしでは各キーは1つのウィンドウ(操作中の送信先、なければ最後に使った送信先)に送られます。メディア/音量キーは常にシステム全体に効きます。バックグラウンドで反応するのは、ウィンドウメッセージからキーを読むプログラムだけです(World of Warcraftは対応、最近のFPSの多くは非対応)。Shift/Ctrl/Altとの組み合わせはバックグラウンドのウィンドウでは効かない場合があります。管理者として実行中のプログラムには、Tartarus Driverも管理者として実行しないと送れません。まずは <code>tartarus_driver sendto Wow.exe 1</code>(コンボなら <code>CTRL+1</code>)で試してください。',
     hintTargetingBroadcastHtml: '<b>ブロードキャストとWorld of Warcraft:</b> Blizzardの規約では、1回のキー入力を複数のゲームクライアントに複製するソフト(インプット・ブロードキャスト)が禁止されており、警告・アカウント停止・BANの対象になります。BlizzardのすべてのWoWエディションが対象です。バックグラウンドの<i>1つの</i>WoWウィンドウに送るのはブロードキャストではありませんが、Blizzardがそれを認めるかどうかはご自身で判断してください。',
     btnSave: "保存",
     statusSaving: "保存中...",
@@ -621,20 +719,56 @@ const I18N = {
 
 let currentLang = 'en';
 let KEY_CATEGORIES = { basic: [], media: [] };
+// The modifiers the 20 main keys can hold, in canonical order (from GET
+// /api/key-options, e.g. ["CTRL", "SHIFT", "ALT"]).
+let KEY_MODIFIERS = [];
 let detectedDevice = { model: null, name: null, has_analog: false };
+// How many keys the config holds (key01..), from GET /api/config: every
+// model's keymap has the same length; models with fewer keys just hide the
+// extra rows (their values are still saved unchanged).
+let KEY_TOTAL = 20;
 
-function isV2WithoutAnalog() {
-  return detectedDevice && detectedDevice.model === 'v2' && !detectedDevice.has_analog;
+// Key rows / actuation rows the detected model uses. With no device
+// detected: the original 20-key layout.
+function keyRowCount() {
+  return detectedDevice.model ? detectedDevice.key_count || 20 : 20;
+}
+function analogRowCount() {
+  return detectedDevice.model ? detectedDevice.analog_key_count || 0 : 20;
+}
+
+// "key28 — Keymap Cycle button" on the Tartarus V2 Pro, else "key28".
+function keyLabel(i) {
+  const label = 'key' + String(i + 1).padStart(2, '0');
+  const dict = I18N[currentLang] || I18N.en;
+  if (detectedDevice.model === 'v2pro') {
+    if (i === 27) return label + ' — ' + dict.keyNoteKeymapCycle;
+    if (i === 28) return label + ' — ' + dict.keyNoteProfileCycle;
+  }
+  return label;
 }
 
 function applyModelState() {
   const dict = I18N[currentLang] || I18N.en;
-  const v2 = isV2WithoutAnalog();
-  const titleText = v2 ? dict.pageTitleV2 : dict.pageTitle;
+  const model = detectedDevice.model;
+  const titleText = model === 'v2' ? dict.pageTitleV2 : model === 'v2pro' ? dict.pageTitleV2Pro : dict.pageTitle;
   document.title = titleText;
   document.getElementById('page-heading').textContent = titleText;
-  document.getElementById('panel-keys-heading').textContent = v2 ? dict.panelKeysV2 : dict.panelAnalog;
-  document.getElementById('panel-sensitivity').hidden = v2;
+  document.getElementById('panel-keys-heading').textContent =
+    model === 'v2' ? dict.panelKeysV2 : model === 'v2pro' ? dict.panelKeysV2Pro : dict.panelAnalog;
+  document.getElementById('panel-sensitivity').hidden = !!model && !detectedDevice.has_analog;
+  const noDpad = !!model && detectedDevice.has_dpad_wheel === false;
+  document.getElementById('panel-dpad').hidden = noDpad;
+  document.getElementById('panel-wheel').hidden = noDpad;
+  document.getElementById('panel-thumbstick').hidden = !detectedDevice.has_thumbstick;
+  // Rows beyond what this model has (they exist once init() built them).
+  document.querySelectorAll('#analog-body tr').forEach((tr, i) => {
+    tr.hidden = i >= keyRowCount();
+    tr.firstChild.textContent = keyLabel(i);
+  });
+  document.querySelectorAll('#perkey-body tr').forEach((tr, i) => {
+    tr.hidden = i >= analogRowCount();
+  });
 
   const devLine = document.getElementById('device-status');
   if (detectedDevice && detectedDevice.name) {
@@ -875,13 +1009,16 @@ function categoryOf(value) {
 // switched category and the old value doesn't exist in the new one), adds a
 // defensive "(unknown key)" option instead of silently substituting the
 // first entry — same behavior makeSelect had before the category split.
+// Display text for key names that don't show the key itself.
+const KEY_LABELS = { GRAVE: '` (GRAVE)' };
+
 function fillKeyValueOptions(valSelect, category, currentValue) {
   valSelect.replaceChildren();
   const list = KEY_CATEGORIES[category] || [];
   for (const name of list) {
     const opt = document.createElement('option');
     opt.value = name;
-    opt.textContent = name;
+    opt.textContent = KEY_LABELS[name] || name;
     if (name === currentValue) opt.selected = true;
     valSelect.appendChild(opt);
   }
@@ -894,15 +1031,65 @@ function fillKeyValueOptions(valSelect, category, currentValue) {
   }
 }
 
+// Every combination of KEY_MODIFIERS as the driver writes it ("CTRL",
+// "CTRL+SHIFT", ...): none first, then singles, pairs, ..., each in
+// canonical order — the options of a key's modifier <select>.
+function modifierCombos() {
+  let combos = [[]];
+  for (const m of KEY_MODIFIERS) {
+    combos = combos.concat(combos.map(c => c.concat(m)));
+  }
+  combos.sort((a, b) => a.length - b.length ||
+    KEY_MODIFIERS.indexOf(a[0]) - KEY_MODIFIERS.indexOf(b[0]) ||
+    KEY_MODIFIERS.indexOf(a[1]) - KEY_MODIFIERS.indexOf(b[1]));
+  return combos.map(c => c.join('+'));
+}
+
+// "CTRL+SHIFT" -> "Ctrl+Shift+"; "" -> "—".
+function modifierLabel(mods) {
+  if (!mods) return '—';
+  return mods.split('+').map(m => m.charAt(0) + m.slice(1).toLowerCase()).join('+') + '+';
+}
+
+// "CTRL+SHIFT+1" -> { mods: "CTRL+SHIFT", key: "1" }; a plain "1" has no
+// mods. Key names never contain "+", so the last part is always the key.
+function splitBinding(value) {
+  const parts = String(value == null ? '' : value).split('+');
+  const key = parts.pop();
+  return { mods: parts.join('+'), key };
+}
+
 // Two-level key picker (v1.0.5): a small category <select> ("Basic" / "Media
 // Control") next to a value <select> populated from that category's list —
 // #{idPrefix}-cat and #{idPrefix}-val. Choosing a different category
 // repopulates the value select from scratch (defaulting to that category's
 // first entry, since the previous value generally won't exist in the new
-// category's list).
-function makeKeyPicker(idPrefix, currentValue) {
+// category's list). With `withModifiers` (the 20 main keys only), a modifier
+// <select> (#{idPrefix}-mod: none / Ctrl+ / Shift+ / ...) comes first, so a
+// key can send a combo like "CTRL+1"; it's off and disabled for media keys.
+function makeKeyPicker(idPrefix, currentValue, withModifiers) {
   const wrap = document.createElement('span');
   wrap.className = 'key-picker';
+
+  let modSelect = null;
+  if (withModifiers) {
+    const split = splitBinding(currentValue);
+    currentValue = split.key;
+    modSelect = document.createElement('select');
+    modSelect.className = 'key-mod';
+    modSelect.id = idPrefix + '-mod';
+    modSelect.setAttribute('aria-label', I18N[currentLang].labelModifier);
+    const combos = modifierCombos();
+    if (split.mods && !combos.includes(split.mods)) combos.push(split.mods); // defensive
+    for (const mods of combos) {
+      const opt = document.createElement('option');
+      opt.value = mods;
+      opt.textContent = modifierLabel(mods);
+      modSelect.appendChild(opt);
+    }
+    modSelect.value = split.mods;
+    wrap.appendChild(modSelect);
+  }
 
   const catSelect = document.createElement('select');
   catSelect.className = 'key-cat';
@@ -923,8 +1110,18 @@ function makeKeyPicker(idPrefix, currentValue) {
   valSelect.id = idPrefix + '-val';
   fillKeyValueOptions(valSelect, catSelect.value, currentValue);
 
+  // Modifiers don't apply to media keys.
+  const syncModifierAvailability = () => {
+    if (!modSelect) return;
+    const media = catSelect.value === 'media';
+    if (media) modSelect.value = '';
+    modSelect.disabled = media;
+  };
+  syncModifierAvailability();
+
   catSelect.addEventListener('change', () => {
     fillKeyValueOptions(valSelect, catSelect.value, null);
+    syncModifierAvailability();
   });
 
   wrap.append(catSelect, valSelect);
@@ -936,8 +1133,12 @@ function fillSlot(slotId, idPrefix, value) {
   slot.replaceChildren(makeKeyPicker(idPrefix, value));
 }
 
+// The picker's value as config.toml stores it: "1", or "CTRL+1" when a
+// modifier is chosen (main keys only).
 function pickerValue(idPrefix) {
-  return document.getElementById(idPrefix + '-val').value;
+  const key = document.getElementById(idPrefix + '-val').value;
+  const modSelect = document.getElementById(idPrefix + '-mod');
+  return modSelect && modSelect.value ? modSelect.value + '+' + key : key;
 }
 
 async function init() {
@@ -948,6 +1149,7 @@ async function init() {
     fetch('/api/device').then(r => r.json()).catch(() => ({ model: null, name: null, has_analog: false })),
   ]);
   KEY_CATEGORIES = options;
+  KEY_MODIFIERS = Array.isArray(options.modifiers) ? options.modifiers : [];
   if (deviceInfo && typeof deviceInfo === 'object') {
     detectedDevice = deviceInfo;
   }
@@ -956,21 +1158,21 @@ async function init() {
     document.getElementById('version-tag').textContent = 'v' + versionInfo.version;
   }
 
+  KEY_TOTAL = config.keys_default.length;
   const tbody = document.getElementById('analog-body');
   const rows = [];
-  for (let i = 0; i < 20; i++) {
-    const label = 'key' + String(i + 1).padStart(2, '0');
+  for (let i = 0; i < KEY_TOTAL; i++) {
     const tr = document.createElement('tr');
     const tdLabel = document.createElement('td');
-    tdLabel.textContent = label;
+    tdLabel.textContent = keyLabel(i);
     const tdDefault = document.createElement('td');
     const tdLayer1 = document.createElement('td');
     tdLayer1.dataset.layer = '1';
     const tdLayer2 = document.createElement('td');
     tdLayer2.dataset.layer = '2';
-    tdDefault.appendChild(makeKeyPicker('analog-default-' + i, config.keys_default[i]));
-    tdLayer1.appendChild(makeKeyPicker('analog-layer1-' + i, config.keys_layer1[i]));
-    tdLayer2.appendChild(makeKeyPicker('analog-layer2-' + i, config.keys_layer2[i]));
+    tdDefault.appendChild(makeKeyPicker('analog-default-' + i, config.keys_default[i], true));
+    tdLayer1.appendChild(makeKeyPicker('analog-layer1-' + i, config.keys_layer1[i], true));
+    tdLayer2.appendChild(makeKeyPicker('analog-layer2-' + i, config.keys_layer2[i], true));
     tr.append(tdLabel, tdDefault, tdLayer1, tdLayer2);
     rows.push(tr);
   }
@@ -986,6 +1188,18 @@ async function init() {
   fillSlot('slot-dpad-up', 'dpad-up', config.dpad_up);
   fillSlot('slot-dpad-right', 'dpad-right', config.dpad_right);
   fillSlot('slot-dpad-down', 'dpad-down', config.dpad_down);
+  fillSlot('slot-thumbstick-up', 'thumbstick-up', config.thumbstick_up);
+  fillSlot('slot-thumbstick-down', 'thumbstick-down', config.thumbstick_down);
+  fillSlot('slot-thumbstick-left', 'thumbstick-left', config.thumbstick_left);
+  fillSlot('slot-thumbstick-right', 'thumbstick-right', config.thumbstick_right);
+  fillSlot('slot-thumbstick-click', 'thumbstick-click', config.thumbstick_click);
+  document.getElementById('thumbstick-mode').value = config.thumbstick_mode;
+  document.getElementById('thumbstick-stick').value = config.thumbstick_stick;
+  document.getElementById('thumbstick-orientation').value = config.thumbstick_orientation;
+  document.getElementById('thumbstick-deadzone').value = config.thumbstick_deadzone;
+  document.getElementById('thumbstick-rotate').value = String(config.thumbstick_rotate);
+  updateThumbstickFieldVisibility();
+
   fillSlot('slot-wheel-up', 'wheel-up', config.wheel_up);
   fillSlot('slot-wheel-down', 'wheel-down', config.wheel_down);
   fillSlot('slot-middle-click', 'middle-click', config.middle_click);
@@ -993,6 +1207,7 @@ async function init() {
   document.getElementById('t-on').value = config.t_on;
   document.getElementById('t-off').value = config.t_off;
   buildPerKeyActuationTable(config);
+  applyModelState(); // hide the rows this model doesn't have
 
   document.getElementById('lighting-effect').value = config.lighting_effect;
   document.getElementById('lighting-color').value = '#' + config.lighting_color;
@@ -1015,7 +1230,7 @@ async function init() {
 function buildPerKeyActuationTable(config) {
   const tbody = document.getElementById('perkey-body');
   const rows = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < KEY_TOTAL; i++) {
     const label = 'key' + String(i + 1).padStart(2, '0');
     const hasOverride = config.per_key_t_on[i] != null && config.per_key_t_off[i] != null;
 
@@ -1079,7 +1294,7 @@ function buildPerKeyActuationTable(config) {
 }
 
 let calibrationTimer = null;
-const observedMax = new Array(20).fill(0);
+const observedMax = [];
 
 function updateCalibButtonText() {
   const btn = document.getElementById('calib-toggle-btn');
@@ -1129,9 +1344,9 @@ async function pollCalibration() {
       document.getElementById('calib-status').textContent = I18N[currentLang].calibTimeoutMsg;
       return;
     }
-    for (let i = 0; i < 20 && i < data.depths.length; i++) {
+    for (let i = 0; i < KEY_TOTAL && i < data.depths.length; i++) {
       const depth = data.depths[i];
-      observedMax[i] = Math.max(observedMax[i], depth);
+      observedMax[i] = Math.max(observedMax[i] || 0, depth);
       document.getElementById('depth-num-' + i).textContent = depth;
       document.getElementById('depth-bar-' + i).style.width = (depth / 255 * 100) + '%';
       document.getElementById('depth-max-' + i).textContent = observedMax[i];
@@ -1150,6 +1365,18 @@ function updateLightingFieldVisibility() {
   setVisible('lighting-brightness-field', effect !== 'none');
   setVisible('lighting-direction-field', effect === 'wave');
   setVisible('lighting-speed-field', effect === 'reactive');
+}
+
+// The key pickers / push / rotation only matter in Keys mode; which
+// controller stick it is and its orientation only in Analog mode.
+function updateThumbstickFieldVisibility() {
+  const keys = document.getElementById('thumbstick-mode').value === 'keys';
+  document.querySelectorAll('.stick-keys-field').forEach(el => {
+    el.style.display = keys ? '' : 'none';
+  });
+  document.querySelectorAll('.stick-analog-field').forEach(el => {
+    el.style.display = keys ? 'none' : '';
+  });
 }
 
 function updateHypershiftFieldVisibility() {
@@ -1191,7 +1418,7 @@ function updateLayerColumnAvailability() {
 
 function perKeyValues(inputIdPrefix) {
   const values = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < KEY_TOTAL; i++) {
     const enabled = document.getElementById('perkey-enable-' + i).checked;
     values.push(enabled ? Number(document.getElementById(inputIdPrefix + i).value) : null);
   }
@@ -1208,7 +1435,7 @@ async function save() {
   const keysDefault = [];
   const keysLayer1 = [];
   const keysLayer2 = [];
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < KEY_TOTAL; i++) {
     keysDefault.push(pickerValue('analog-default-' + i));
     keysLayer1.push(pickerValue('analog-layer1-' + i));
     keysLayer2.push(pickerValue('analog-layer2-' + i));
@@ -1229,6 +1456,16 @@ async function save() {
     wheel_up: pickerValue('wheel-up'),
     wheel_down: pickerValue('wheel-down'),
     middle_click: pickerValue('middle-click'),
+    thumbstick_mode: document.getElementById('thumbstick-mode').value,
+    thumbstick_stick: document.getElementById('thumbstick-stick').value,
+    thumbstick_orientation: document.getElementById('thumbstick-orientation').value,
+    thumbstick_up: pickerValue('thumbstick-up'),
+    thumbstick_down: pickerValue('thumbstick-down'),
+    thumbstick_left: pickerValue('thumbstick-left'),
+    thumbstick_right: pickerValue('thumbstick-right'),
+    thumbstick_click: pickerValue('thumbstick-click'),
+    thumbstick_deadzone: Number(document.getElementById('thumbstick-deadzone').value),
+    thumbstick_rotate: Number(document.getElementById('thumbstick-rotate').value),
     t_on: Number(document.getElementById('t-on').value),
     t_off: Number(document.getElementById('t-off').value),
     per_key_t_on: perKeyValues('perkey-ton-'),
@@ -1273,6 +1510,7 @@ document.getElementById('lighting-effect').addEventListener('change', updateLigh
 document.getElementById('hypershift-mode').addEventListener('change', updateHypershiftFieldVisibility);
 document.getElementById('hypershift-switch-style').addEventListener('change', updateHypershiftFieldVisibility);
 document.getElementById('hypershift-layer-count').addEventListener('change', updateLayerColumnAvailability);
+document.getElementById('thumbstick-mode').addEventListener('change', updateThumbstickFieldVisibility);
 document.getElementById('calib-toggle-btn').addEventListener('click', toggleCalibration);
 document.getElementById('language-select').addEventListener('change', (e) => setLanguage(e.target.value));
 document.getElementById('autostart-enabled').addEventListener('change', (e) => setAutostart(e.target.checked));

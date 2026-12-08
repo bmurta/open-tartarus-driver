@@ -1,6 +1,6 @@
-# Example tartarus_driver key remap config (applies to both the Razer
-# Tartarus Pro and the Razer Tartarus V2 — the file format is identical for
-# both models).
+# Example tartarus_driver key remap config (applies to the Razer Tartarus
+# Pro, Tartarus V2 and Tartarus V2 Pro — the file format is identical for
+# all three models).
 #
 # This file documents the config.toml schema and shows the built-in
 # placeholder defaults (the same values tartarus_driver falls back to when
@@ -11,7 +11,8 @@
 #
 # Every value is a key name from a closed vocabulary: single digits "0".."9",
 # single letters "A".."Z", "F1".."F24", the arrow keys "LEFT"/"UP"/"RIGHT"/
-# "DOWN", these named keys: "SPACE", "ENTER", "TAB", "ESCAPE", "BACKSPACE",
+# "DOWN", these named keys: "SPACE", "ENTER", "TAB", "ESCAPE", "GRAVE" (the `
+# key left of 1; "`" works too), "BACKSPACE",
 # "LSHIFT", "RSHIFT", "LCTRL", "RCTRL", "LALT", "RALT", "HOME", "END",
 # "PAGEUP", "PAGEDOWN", "INSERT", "DELETE", and these media/volume keys (new
 # in v1.0.5): "MEDIA_PLAY_PAUSE", "MEDIA_STOP", "MEDIA_NEXT", "MEDIA_PREV",
@@ -20,9 +21,21 @@
 # the built-in default for that one entry and prints a warning to
 # logs/run.log — it never crashes the driver or breaks other entries.
 #
-# [keys.default] / [keys.layer1] / [keys.layer2]: the 20 main keys, numbered
-# key01..key20 matching the number printed on each physical keycap (01-19 on
-# the main grid plus thumb key 20):
+# Key combos: the 20 main keys ([keys.default] / [keys.layer1] /
+# [keys.layer2]) can also send a key held together with modifiers — put
+# CTRL, SHIFT and/or ALT in front of the key name, joined by "+":
+#   key02 = "CTRL+1"
+#   key03 = "ALT+1"
+#   key04 = "CTRL+SHIFT+F5"
+# (any order, case-insensitive; the left-hand Ctrl/Shift/Alt are sent). The
+# combo is held while the keypad key is held, like on a keyboard. Every other
+# setting below (D-pad, wheel, middle-click, Hyper Shift's modifier_key)
+# takes a single key name.
+#
+# [keys.default] / [keys.layer1] / [keys.layer2]: the main keys, numbered
+# key01..key20 (Pro, V2) or key01..key29 (V2 Pro) matching the number printed
+# on each physical keycap (01-19 on the main grid plus thumb key 20 on the
+# Pro/V2):
 #   - On the Tartarus Pro, these are the 20 analog keys (read directly over
 #     HID).
 #   - On the Tartarus V2, these are the 20 digital keys (intercepted and
@@ -34,6 +47,11 @@
 #       key16..key19 = Shift, Z, X, C
 #       key20 (thumb key) = Space
 #       (plus the Hyperesponse thumb button = Alt, and the D-pad = arrows)
+#   - On the Tartarus V2 Pro, key01..key27 are its 27 analog keys (read over
+#     HID like the Pro's, no Interception needed), and key28/key29 are its
+#     Keymap Cycle and Profile Cycle thumb buttons (while the driver runs
+#     they don't switch onboard keymaps/profiles; they're keys like any
+#     other). key21..key29 are ignored on the Pro and V2.
 # [keys.default] is the normal (Default) layer. [keys.layer1]/[keys.layer2]
 # are only reachable depending on [hypershift] below: with the default
 # mode/switch_style (layer_switch/momentary), only layer1 is ever used, while
@@ -62,6 +80,15 @@ key17 = "G"
 key18 = "H"
 key19 = "I"
 key20 = "J"
+key21 = "K"
+key22 = "L"
+key23 = "M"
+key24 = "N"
+key25 = "O"
+key26 = "P"
+key27 = "Q"
+key28 = "R"
+key29 = "S"
 
 [keys.layer1]
 key01 = "F1"
@@ -84,6 +111,15 @@ key17 = "F17"
 key18 = "F18"
 key19 = "F19"
 key20 = "F20"
+key21 = "F21"
+key22 = "F22"
+key23 = "F23"
+key24 = "F24"
+key25 = "T"
+key26 = "U"
+key27 = "V"
+key28 = "W"
+key29 = "X"
 
 # Only reachable in [hypershift] switch_style = "toggle", layer_count = 3
 # (see below); harmless to leave at its built-in default otherwise.
@@ -108,6 +144,15 @@ key17 = "END"
 key18 = "PAGEUP"
 key19 = "PAGEDOWN"
 key20 = "INSERT"
+key21 = "DELETE"
+key22 = "Y"
+key23 = "Z"
+key24 = "6"
+key25 = "7"
+key26 = "8"
+key27 = "9"
+key28 = "0"
+key29 = "1"
 
 # What the physical "Hyper Response" thumb button does (new in v1.0.5).
 #   mode: "layer_switch" (default) - the button drives [keys.layer1]/
@@ -128,14 +173,14 @@ switch_style = "momentary"
 layer_count = 2
 modifier_key = "LALT"
 
-# The 8-way D-pad's four directions.
+# The 8-way D-pad's four directions (Tartarus Pro and V2).
 [dpad]
 left = "K"
 up = "W"
 right = "L"
 down = "S"
 
-# The scroll wheel taps this key once per notch rolled.
+# The scroll wheel taps this key once per notch rolled (Tartarus Pro and V2).
 [wheel]
 up = "O"
 down = "P"
@@ -144,9 +189,39 @@ down = "P"
 [middle_click]
 key = "M"
 
+# The Tartarus V2 Pro's thumbstick (ignored on the Pro and V2).
+#   mode: "analog" (default) - left alone: an Xbox controller stick to games.
+#     "keys" - holds keys like a D-pad: up/down/left/right (a diagonal holds
+#     two), click = pressing the stick in. Games that read controllers still
+#     see the stick in "keys" mode too.
+#   stick: which controller stick the keypad reports it as - "left" (most
+#     games move your character with it), "right" (how it ships) or
+#     "keypad" (default: leave the keypad's own setting alone).
+#   orientation: "rotated" (pushing up reads as up), "default" (as the stick
+#     is mounted: pushing up reads as right) or "keypad" (default: leave it).
+#     stick and orientation are saved on the keypad itself, like Razer
+#     Synapse's "Thumbstick mapping" (firmware 1.2 or newer); the driver
+#     only writes them when they differ, and they stay after it quits.
+#   deadzone: how far (percent, 10-90) the stick must be pushed before a
+#     direction key goes down.
+#   rotate: 0, 90, 180 or 270 - extra counter-clockwise turn for "keys" mode,
+#     if you hold the keypad another way. The keypad's orientation is
+#     already corrected for, so 0 means pushing up presses `up`.
+[thumbstick]
+mode = "analog"
+stick = "keypad"
+orientation = "keypad"
+up = "W"
+down = "S"
+left = "A"
+right = "D"
+click = "SPACE"
+deadzone = 40
+rotate = 0
+
 # Hysteresis thresholds on the raw 0-255 analog depth scale (see docs/DESIGN.md
-# §6.1). Tartarus Pro only — ignored on the Tartarus V2 (whose keys are
-# digital). t_off MUST be strictly less than t_on; an invalid pair falls back
+# §6.1). Tartarus Pro and V2 Pro (whose finer 16-bit depth is scaled to the
+# same 0-255 range) — ignored on the Tartarus V2 (whose keys are digital). t_off MUST be strictly less than t_on; an invalid pair falls back
 # to these same built-in defaults for both values together.
 [actuation]
 t_on = 100

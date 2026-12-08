@@ -25,6 +25,7 @@
 // confirmed constants for two different command classes, not a typo.
 
 use crate::{eprintln, println};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Color {
@@ -102,16 +103,28 @@ fn effect_name(effect: &Effect) -> &'static str {
 /// troubleshooting table tells users to grep for (currently the "lighting
 /// effect"/"lighting brightness" call sites — both start with "lighting",
 /// matching USAGE.md's `WARNING: failed to send lighting ...`).
-fn send_control_command(ctrl: &hidapi::HidDevice, cmd: [u8; 91], what: &str, on_success: impl FnOnce() -> String) {
+/// Returns false only when the device answered with an explicit failure /
+/// not-supported status (the command will never work, so callers may stop
+/// resending it).
+fn send_control_command(
+    ctrl: &hidapi::HidDevice,
+    cmd: [u8; 91],
+    what: &str,
+    on_success: impl FnOnce() -> String,
+) -> bool {
     if let Err(e) = ctrl.send_feature_report(&cmd) {
         eprintln!("WARNING: failed to send {what} command: {e}");
-        return;
+        return true;
     }
     match wait_for_response(ctrl, &cmd) {
         Ok(Confirmed::Yes) => println!("{}", on_success()),
         Ok(Confirmed::Unreadable(e)) => println!("{} (sent; device response unreadable: {e})", on_success()),
-        Err(e) => eprintln!("WARNING: failed to send {what} command: {e}"),
+        Err(e) => {
+            eprintln!("WARNING: failed to send {what} command: {e}");
+            return !(e.contains("status 0x03") || e.contains("status 0x05"));
+        }
     }
+    true
 }
 
 // razer_report status byte (razercommon.h), byte 1 of the response.
@@ -278,17 +291,35 @@ pub struct LayerIndicatorConfig {
 /// the startup unlock/effect commands. Failures are logged but non-fatal —
 /// exactly like the main lighting effect, this has no bearing on keypad
 /// keys, D-pad, or Hypershift itself continuing to work correctly.
+// Set once the Tartarus V2 Pro has refused the indicator command (its
+// side LEDs don't take the class-0x03 command the Pro/V2 use — found
+// 2026-11-30, status 0x03): from then on it isn't resent on every Hyper
+// Shift press. The Pro and V2 keep sending it every time, as they always
+// have.
+static INDICATOR_REFUSED: AtomicBool = AtomicBool::new(false);
+
 pub fn set_layer_indicator(ctrl: &hidapi::HidDevice, color: &ProfileLedColor, on: bool) {
+    if INDICATOR_REFUSED.load(Ordering::Relaxed) {
+        return;
+    }
     let args = [ARG_NOSTORE, color.led_id(), on as u8];
-    let txn = indicator_txn(crate::device::active());
+    let model = crate::device::active();
+    let txn = indicator_txn(model);
     let cmd = crate::build_razer_cmd(txn, CLASS_STANDARD_LED, CMD_SET_LED_STATE, &args);
-    send_control_command(ctrl, cmd, "layer indicator LED", || {
+    let accepted = send_control_command(ctrl, cmd, "layer indicator LED", || {
         format!(
             "Layer indicator: {} LED {}.",
             color.name(),
             if on { "on (non-Default layer active)" } else { "off (Default layer)" }
         )
     });
+    if !accepted && model == Some(crate::device::Model::V2Pro) {
+        INDICATOR_REFUSED.store(true, Ordering::Relaxed);
+        eprintln!(
+            "The Tartarus V2 Pro doesn't support the layer indicator LED command; it won't be sent again \
+             (turn [layer_indicator] off to skip it at startup too)."
+        );
+    }
 }
 
 /// Parses a 6-hex-digit "RRGGBB" string (case-insensitive, no leading '#').

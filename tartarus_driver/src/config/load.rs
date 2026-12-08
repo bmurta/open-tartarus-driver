@@ -5,11 +5,14 @@
 // stricter, interactive-save semantics.
 
 use super::{
-    build_effect, Actuation, ConfiguiSettings, DriverConfig, HypershiftConfig, HypershiftMode, SwitchStyle,
-    TargetingConfig, WindowRule, MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS,
+    build_effect, Actuation, ConfiguiSettings, DriverConfig, HypershiftConfig, HypershiftMode, StickMode,
+    StickOrientation, StickSide, SwitchStyle, TargetingConfig, ThumbstickConfig, WindowRule,
+    MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS,
+    THUMBSTICK_DEADZONE_RANGE, THUMBSTICK_ROTATIONS,
 };
+use crate::combo::KeyBinding;
 use crate::lighting::{LayerIndicatorConfig, LightingConfig, ProfileLedColor};
-use crate::vkname::vk_from_name;
+use crate::vkname::{binding_from_name, vk_from_name};
 use crate::{eprintln, println, NUM_KEYS};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -47,6 +50,20 @@ struct RawWheel {
 #[derive(Deserialize, Default)]
 struct RawMiddleClick {
     key: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawThumbstick {
+    mode: Option<String>,
+    stick: Option<String>,
+    orientation: Option<String>,
+    up: Option<String>,
+    down: Option<String>,
+    left: Option<String>,
+    right: Option<String>,
+    click: Option<String>,
+    deadzone: Option<u8>,
+    rotate: Option<u16>,
 }
 
 #[derive(Deserialize, Default)]
@@ -102,6 +119,7 @@ struct RawConfig {
     dpad: Option<RawDpad>,
     wheel: Option<RawWheel>,
     middle_click: Option<RawMiddleClick>,
+    thumbstick: Option<RawThumbstick>,
     actuation: Option<RawActuation>,
     lighting: Option<RawLighting>,
     layer_indicator: Option<RawLayerIndicator>,
@@ -109,17 +127,18 @@ struct RawConfig {
     configui: Option<RawConfigui>,
 }
 
-fn apply_analog_map(target: &mut [VIRTUAL_KEY; NUM_KEYS], provided: &HashMap<String, String>, section: &str) {
-    for (i, vk_slot) in target.iter_mut().enumerate() {
+// The 20 main keys accept combos ("CTRL+1"), unlike every other key setting.
+fn apply_analog_map(target: &mut [KeyBinding; NUM_KEYS], provided: &HashMap<String, String>, section: &str) {
+    for (i, slot) in target.iter_mut().enumerate() {
         let key_name = format!("key{:02}", i + 1);
         let Some(name) = provided.get(&key_name) else {
             continue;
         };
-        match vk_from_name(name) {
-            Some(vk) => *vk_slot = vk,
+        match binding_from_name(name) {
+            Some(binding) => *slot = binding,
             None => eprintln!(
                 "WARNING: config.toml [{section}] {key_name} = \"{name}\" is not a recognized \
-                 key name; keeping the built-in default for this key."
+                 key name or combo (like \"CTRL+1\"); keeping the built-in default for this key."
             ),
         }
     }
@@ -179,6 +198,67 @@ fn apply_hypershift(target: &mut HypershiftConfig, provided: &Option<RawHypershi
                 "WARNING: config.toml [hypershift] modifier_key = \"{name}\" is not a recognized \
                  key name; keeping the default (\"LALT\")."
             ),
+        }
+    }
+}
+
+// Applies [thumbstick], if present. Every field is independent and falls
+// back to its own default with a warning, like [hypershift].
+fn apply_thumbstick(target: &mut ThumbstickConfig, provided: &Option<RawThumbstick>) {
+    let Some(raw) = provided else { return };
+    if let Some(mode) = &raw.mode {
+        match StickMode::from_str(mode) {
+            Some(m) => target.mode = m,
+            None => eprintln!(
+                "WARNING: config.toml [thumbstick] mode = \"{mode}\" is not \"analog\" or \"keys\"; \
+                 keeping the default (\"analog\")."
+            ),
+        }
+    }
+    if let Some(stick) = &raw.stick {
+        match StickSide::from_str(stick) {
+            Some(s) => target.stick = s,
+            None => eprintln!(
+                "WARNING: config.toml [thumbstick] stick = \"{stick}\" is not \"keypad\", \"left\" or \
+                 \"right\"; keeping the default (\"keypad\")."
+            ),
+        }
+    }
+    if let Some(orientation) = &raw.orientation {
+        match StickOrientation::from_str(orientation) {
+            Some(o) => target.orientation = o,
+            None => eprintln!(
+                "WARNING: config.toml [thumbstick] orientation = \"{orientation}\" is not \"keypad\", \
+                 \"default\" or \"rotated\"; keeping the default (\"keypad\")."
+            ),
+        }
+    }
+    apply_single(&mut target.up, &raw.up, "thumbstick.up");
+    apply_single(&mut target.down, &raw.down, "thumbstick.down");
+    apply_single(&mut target.left, &raw.left, "thumbstick.left");
+    apply_single(&mut target.right, &raw.right, "thumbstick.right");
+    apply_single(&mut target.click, &raw.click, "thumbstick.click");
+    if let Some(d) = raw.deadzone {
+        if THUMBSTICK_DEADZONE_RANGE.contains(&d) {
+            target.deadzone = d;
+        } else {
+            eprintln!(
+                "WARNING: config.toml [thumbstick] deadzone = {d} must be between {} and {} (percent); \
+                 keeping {}.",
+                THUMBSTICK_DEADZONE_RANGE.start(),
+                THUMBSTICK_DEADZONE_RANGE.end(),
+                target.deadzone
+            );
+        }
+    }
+    if let Some(r) = raw.rotate {
+        if THUMBSTICK_ROTATIONS.contains(&r) {
+            target.rotate = r;
+        } else {
+            eprintln!(
+                "WARNING: config.toml [thumbstick] rotate = {r} must be 0, 90, 180 or 270; keeping {}.",
+                target.rotate
+            );
         }
     }
 }
@@ -423,6 +503,7 @@ fn try_reload_from(path: &std::path::Path) -> Option<DriverConfig> {
     if let Some(mc) = &raw.middle_click {
         apply_single(&mut cfg.dpad.middle_click, &mc.key, "middle_click.key");
     }
+    apply_thumbstick(&mut cfg.thumbstick, &raw.thumbstick);
     apply_actuation(&mut cfg.actuation, &raw.actuation);
     apply_lighting(&mut cfg.lighting, &raw.lighting);
     apply_layer_indicator(&mut cfg.layer_indicator, &raw.layer_indicator);
@@ -466,8 +547,87 @@ mod tests {
         // existing per-field behavior), NOT return None for the whole file.
         std::fs::write(&path, "[keys.default]\nkey01 = \"NOT_A_REAL_KEY\"\n").unwrap();
         let cfg = try_reload_from(&path).expect("parseable TOML should still produce Some");
-        assert_eq!(cfg.analog.layers[0][0], crate::TEST_KEYMAP[0]); // fell back to default for key01
+        assert_eq!(cfg.analog.layers[0][0], KeyBinding::plain(crate::TEST_KEYMAP[0])); // fell back to default for key01
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn key_combos_load_and_bad_ones_fall_back_per_key() {
+        let path = std::env::temp_dir().join("tartarus_test_key_combos.toml");
+        std::fs::write(
+            &path,
+            r#"
+[keys.default]
+key01 = "1"
+key02 = "CTRL+1"
+key03 = "alt + 1"
+key04 = "CTRL+CTRL+4"
+
+[keys.layer2]
+key20 = "Shift+Alt+F5"
+
+[hypershift]
+modifier_key = "CTRL+1"
+"#,
+        )
+        .unwrap();
+        let cfg = try_reload_from(&path).expect("valid TOML");
+        let _ = std::fs::remove_file(&path);
+        let name = crate::vkname::binding_to_name;
+        assert_eq!(name(cfg.analog.layers[0][0]), "1");
+        assert_eq!(name(cfg.analog.layers[0][1]), "CTRL+1");
+        assert_eq!(name(cfg.analog.layers[0][2]), "ALT+1");
+        // An invalid combo -> just that key keeps its built-in default ("4").
+        assert_eq!(cfg.analog.layers[0][3], KeyBinding::plain(crate::TEST_KEYMAP[3]));
+        assert_eq!(name(cfg.analog.layers[2][19]), "SHIFT+ALT+F5");
+        // Combos are only for the 20 main keys: Hyper Shift's modifier_key
+        // stays a single key and falls back to its default.
+        assert_eq!(cfg.hypershift.modifier_key, VK_LMENU);
+    }
+
+    #[test]
+    fn thumbstick_defaults_to_analog_and_parses_per_field() {
+        let defaults = DriverConfig::defaults().thumbstick;
+        assert_eq!(defaults.mode, StickMode::Analog);
+        assert_eq!((defaults.stick, defaults.orientation), (StickSide::Keypad, StickOrientation::Keypad));
+        assert_eq!((defaults.deadzone, defaults.rotate), (40, 0));
+
+        let path = std::env::temp_dir().join("tartarus_test_thumbstick.toml");
+        std::fs::write(
+            &path,
+            r#"
+[thumbstick]
+mode = "keys"
+stick = "left"
+orientation = "sideways"
+up = "UP"
+click = "NOT_A_KEY"
+deadzone = 95
+rotate = 270
+"#,
+        )
+        .unwrap();
+        let cfg = try_reload_from(&path).expect("valid TOML");
+        let _ = std::fs::remove_file(&path);
+        let t = cfg.thumbstick;
+        assert_eq!(t.mode, StickMode::Keys);
+        assert_eq!(t.stick, StickSide::Left);
+        assert_eq!(t.orientation, StickOrientation::Keypad); // invalid -> default
+        assert_eq!(t.up, vk_from_name("UP").unwrap());
+        assert_eq!(t.down, defaults.down); // not given
+        assert_eq!(t.click, defaults.click); // invalid -> default
+        assert_eq!(t.deadzone, 40); // out of range -> default
+        assert_eq!(t.rotate, 270);
+    }
+
+    #[test]
+    fn keys_up_to_key29_load() {
+        let path = std::env::temp_dir().join("tartarus_test_key29.toml");
+        std::fs::write(&path, "[keys.default]\nkey27 = \"F5\"\nkey29 = \"CTRL+2\"\nkey30 = \"Z\"\n").unwrap();
+        let cfg = try_reload_from(&path).expect("valid TOML");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(crate::vkname::binding_to_name(cfg.analog.layers[0][26]), "F5");
+        assert_eq!(crate::vkname::binding_to_name(cfg.analog.layers[0][28]), "CTRL+2");
     }
 
     #[test]

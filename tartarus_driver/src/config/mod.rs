@@ -29,6 +29,7 @@ mod payload;
 pub use load::{load, try_reload};
 pub use payload::ConfigPayload;
 
+use crate::combo::KeyBinding;
 use crate::lighting::{self, Color, Effect, LayerIndicatorConfig, LightingConfig, WaveDirection};
 use crate::{MAX_LAYERS, NUM_KEYS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_LMENU};
@@ -50,8 +51,10 @@ const DEFAULT_LAYER2: [VIRTUAL_KEY; NUM_KEYS] = crate::LAYER2_TEST_KEYMAP;
 // layer_count — only reachable at runtime when switch_style="toggle" and
 // layer_count=3 (see hypershift.rs), but harmless to keep configured
 // otherwise, same fail-open philosophy as everything else in this module.
+// Each entry is a KeyBinding: a key, optionally held with Ctrl/Shift/Alt
+// ("CTRL+1" — see combo.rs); the built-in defaults are all plain keys.
 pub struct AnalogKeymap {
-    pub layers: [[VIRTUAL_KEY; NUM_KEYS]; MAX_LAYERS],
+    pub layers: [[KeyBinding; NUM_KEYS]; MAX_LAYERS],
 }
 
 // v1.0.5: what the physical "Hyper Response" thumb button does. LayerSwitch
@@ -126,6 +129,132 @@ pub struct DpadKeymap {
     pub wheel_up: VIRTUAL_KEY,
     pub wheel_down: VIRTUAL_KEY,
     pub middle_click: VIRTUAL_KEY,
+}
+
+// The Tartarus V2 Pro's thumbstick ([thumbstick], see thumbstick.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StickMode {
+    /// Left alone: an Xbox controller stick to games (the default).
+    Analog,
+    /// Held direction keys + a click key, like a D-pad.
+    Keys,
+}
+
+impl StickMode {
+    fn as_str(&self) -> &'static str {
+        match self {
+            StickMode::Analog => "analog",
+            StickMode::Keys => "keys",
+        }
+    }
+
+    fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "analog" => Some(StickMode::Analog),
+            "keys" => Some(StickMode::Keys),
+            _ => None,
+        }
+    }
+}
+
+/// Which controller stick the keypad reports the thumbstick as — a setting
+/// stored on the keypad itself (firmware 1.2+; Synapse's "Stick
+/// assignment"), which the driver writes when it isn't `Keypad`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StickSide {
+    /// Leave whatever the keypad has (the default — never writes to it).
+    Keypad,
+    Left,
+    Right,
+}
+
+impl StickSide {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            StickSide::Keypad => "keypad",
+            StickSide::Left => "left",
+            StickSide::Right => "right",
+        }
+    }
+
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "keypad" => Some(StickSide::Keypad),
+            "left" => Some(StickSide::Left),
+            "right" => Some(StickSide::Right),
+            _ => None,
+        }
+    }
+}
+
+/// The thumbstick's orientation, also stored on the keypad (Synapse's
+/// "Orientation"): `Default` reports the stick as mounted (pushing it up
+/// reads as right), `Rotated` turns that by 90° so pushing up reads as up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StickOrientation {
+    /// Leave whatever the keypad has (the default).
+    Keypad,
+    Default,
+    Rotated,
+}
+
+impl StickOrientation {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            StickOrientation::Keypad => "keypad",
+            StickOrientation::Default => "default",
+            StickOrientation::Rotated => "rotated",
+        }
+    }
+
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "keypad" => Some(StickOrientation::Keypad),
+            "default" => Some(StickOrientation::Default),
+            "rotated" => Some(StickOrientation::Rotated),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThumbstickConfig {
+    pub mode: StickMode,
+    /// Keypad settings, written at startup / on reload (thumbstick.rs).
+    pub stick: StickSide,
+    pub orientation: StickOrientation,
+    pub up: VIRTUAL_KEY,
+    pub down: VIRTUAL_KEY,
+    pub left: VIRTUAL_KEY,
+    pub right: VIRTUAL_KEY,
+    pub click: VIRTUAL_KEY,
+    /// Percent of full tilt a direction must pass to press its key.
+    pub deadzone: u8,
+    /// Extra degrees counter-clockwise to turn the stick by in keys mode, on
+    /// top of the keypad's own orientation (which the driver already
+    /// corrects for — see thumbstick.rs), for holding the keypad another way.
+    pub rotate: u16,
+}
+
+pub const THUMBSTICK_DEADZONE_RANGE: std::ops::RangeInclusive<u8> = 10..=90;
+pub const THUMBSTICK_ROTATIONS: [u16; 4] = [0, 90, 180, 270];
+
+impl ThumbstickConfig {
+    pub fn defaults() -> Self {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_SPACE;
+        ThumbstickConfig {
+            mode: StickMode::Analog,
+            stick: StickSide::Keypad,
+            orientation: StickOrientation::Keypad,
+            up: VIRTUAL_KEY(b'W' as u16),
+            down: VIRTUAL_KEY(b'S' as u16),
+            left: VIRTUAL_KEY(b'A' as u16),
+            right: VIRTUAL_KEY(b'D' as u16),
+            click: VK_SPACE,
+            deadzone: 40,
+            rotate: 0,
+        }
+    }
 }
 
 // Hysteresis thresholds (docs/DESIGN.md §6.1) on the raw 0-255 analog depth
@@ -216,6 +345,7 @@ pub struct DriverConfig {
     pub analog: AnalogKeymap,
     pub hypershift: HypershiftConfig,
     pub dpad: DpadKeymap,
+    pub thumbstick: ThumbstickConfig,
     pub actuation: Actuation,
     // None (the default, when config.toml has no [lighting] section) means
     // "don't touch the device's LEDs at all" — unlike the keymap/actuation
@@ -249,7 +379,7 @@ impl DriverConfig {
     pub fn defaults() -> Self {
         DriverConfig {
             analog: AnalogKeymap {
-                layers: [DEFAULT_ANALOG, DEFAULT_LAYER1, DEFAULT_LAYER2],
+                layers: [DEFAULT_ANALOG, DEFAULT_LAYER1, DEFAULT_LAYER2].map(|layer| layer.map(KeyBinding::plain)),
             },
             hypershift: HypershiftConfig {
                 mode: HypershiftMode::LayerSwitch,
@@ -266,6 +396,7 @@ impl DriverConfig {
                 wheel_down: crate::dpad::WHEEL_DOWN_TEST_KEY,
                 middle_click: crate::dpad::MIDDLE_CLICK_TEST_KEY,
             },
+            thumbstick: ThumbstickConfig::defaults(),
             actuation: Actuation {
                 t_on: crate::T_ON,
                 t_off: crate::T_OFF,
@@ -319,9 +450,9 @@ mod tests {
     #[test]
     fn defaults_match_pre_phase4_placeholder_keymaps() {
         let cfg = DriverConfig::defaults();
-        assert_eq!(cfg.analog.layers[0], crate::TEST_KEYMAP);
-        assert_eq!(cfg.analog.layers[1], crate::LAYER1_TEST_KEYMAP);
-        assert_eq!(cfg.analog.layers[2], crate::LAYER2_TEST_KEYMAP);
+        assert_eq!(cfg.analog.layers[0], crate::TEST_KEYMAP.map(KeyBinding::plain));
+        assert_eq!(cfg.analog.layers[1], crate::LAYER1_TEST_KEYMAP.map(KeyBinding::plain));
+        assert_eq!(cfg.analog.layers[2], crate::LAYER2_TEST_KEYMAP.map(KeyBinding::plain));
         assert_eq!(cfg.dpad.left, crate::dpad::DPAD_ARROW_TEST_KEYMAP_LEFT);
     }
 }

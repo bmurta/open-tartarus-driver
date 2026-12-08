@@ -9,7 +9,7 @@
 //
 // Not a tick-based loop: real hardware resends every key's depth on every
 // report even when nothing changed, but process_key_depths() only reacts to
-// a value actually crossing t_on/t_off (see its `pressed_vk[i].is_none()`
+// a value actually crossing t_on/t_off (see its `pressed[i].is_none()`
 // guard), so unchanged depths are inert. That means this can just react to
 // one command at a time rather than re-polling a shared array continuously
 // — simpler, and behaviorally identical for what this tool is for.
@@ -20,12 +20,12 @@
 // held-across-Hyper-Shift, return-to-Default release/re-press) can be
 // watched end-to-end without a V2 or the Interception driver.
 
-use crate::vkname::vk_to_name;
+use crate::combo::KeyBinding;
+use crate::vkname::binding_to_name;
 use crate::{config, eprintln, println, NUM_KEYS};
 use std::io::BufRead;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 fn print_help() {
     println!("Commands (Enter to run, Ctrl+C or \"quit\" to exit):");
@@ -48,9 +48,9 @@ fn parse_key_index(s: &str) -> Option<usize> {
     (1..=NUM_KEYS).contains(&n).then(|| n - 1)
 }
 
-fn report_key_state(idx: usize, pressed_vk: &[Option<VIRTUAL_KEY>; NUM_KEYS]) {
-    match pressed_vk[idx] {
-        Some(vk) => println!("[emulate] key{:02} is now DOWN -> sends \"{}\"", idx + 1, vk_to_name(vk)),
+fn report_key_state(idx: usize, pressed: &[Option<KeyBinding>; NUM_KEYS]) {
+    match pressed[idx] {
+        Some(binding) => println!("[emulate] key{:02} is now DOWN -> sends \"{}\"", idx + 1, binding_to_name(binding)),
         None => println!("[emulate] key{:02} is now up", idx + 1),
     }
 }
@@ -68,13 +68,13 @@ fn report_key_state(idx: usize, pressed_vk: &[Option<VIRTUAL_KEY>; NUM_KEYS]) {
 // (hypershift.rs), not duplicated here.
 // Also pushes the edge to v2keys, exactly like dpad.rs's Alt handler does
 // after every Hyper Shift edge (a no-op unless a `v2` key is held).
-fn fire_hyper_edge(pressed: bool, pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEYS], start: Instant) {
+fn fire_hyper_edge(button_down: bool, pressed: &mut [Option<KeyBinding>; NUM_KEYS], start: Instant) {
     let before = crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst);
-    crate::hypershift::on_trigger_edge(pressed);
+    crate::hypershift::on_trigger_edge(button_down);
     crate::v2keys::sync_layer();
     let after = crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst);
     if before != 0 && after == 0 {
-        crate::force_keyup_on_layer_change(pressed_vk, start);
+        crate::force_keyup_on_layer_change(pressed, start);
     }
 }
 
@@ -82,7 +82,7 @@ fn fire_hyper_edge(pressed: bool, pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEY
 // v2keys::on_key_event the Interception thread uses. Returns false if the
 // arguments don't parse (nothing is sent in that case).
 fn handle_v2_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
-    let Some(idx) = args.next().and_then(parse_key_index) else {
+    let Some(idx) = args.next().and_then(parse_key_index).filter(|&i| i < crate::v2keys::V2_KEYS) else {
         return false;
     };
     match args.next() {
@@ -101,7 +101,7 @@ fn handle_v2_command<'a>(mut args: impl Iterator<Item = &'a str>) -> bool {
 fn handle_command(
     line: &str,
     depths: &mut [u8; NUM_KEYS],
-    pressed_vk: &mut [Option<VIRTUAL_KEY>; NUM_KEYS],
+    pressed: &mut [Option<KeyBinding>; NUM_KEYS],
     start: Instant,
 ) -> bool {
     let line = line.trim();
@@ -117,11 +117,11 @@ fn handle_command(
         "hyper" => {
             match parts.next() {
                 None => {
-                    fire_hyper_edge(true, pressed_vk, start);
-                    fire_hyper_edge(false, pressed_vk, start);
+                    fire_hyper_edge(true, pressed, start);
+                    fire_hyper_edge(false, pressed, start);
                 }
-                Some("down") => fire_hyper_edge(true, pressed_vk, start),
-                Some("up") => fire_hyper_edge(false, pressed_vk, start),
+                Some("down") => fire_hyper_edge(true, pressed, start),
+                Some("up") => fire_hyper_edge(false, pressed, start),
                 Some(other) => println!(
                     "[emulate] unrecognized \"hyper {other}\" (expected \"down\", \"up\", or nothing for a tap)"
                 ),
@@ -130,7 +130,7 @@ fn handle_command(
         }
         "v2" => {
             if !handle_v2_command(parts) {
-                println!("[emulate] usage: v2 <1-{NUM_KEYS}> [down|up] (got \"{line}\")");
+                println!("[emulate] usage: v2 <1-{}> [down|up] (got \"{line}\")", crate::v2keys::V2_KEYS);
             }
             return true;
         }
@@ -148,7 +148,7 @@ fn handle_command(
     // called twice (255 then 0).
     let mut set_depth = |v: u8| {
         depths[idx] = v;
-        crate::process_key_depths(depths, layer, pressed_vk, start);
+        crate::process_key_depths(depths, layer, pressed, start);
     };
     match parts.next() {
         None => {
@@ -165,7 +165,7 @@ fn handle_command(
             }
         },
     }
-    report_key_state(idx, pressed_vk);
+    report_key_state(idx, pressed);
     true
 }
 
@@ -178,7 +178,7 @@ pub fn run_emulator() {
     let start = Instant::now();
     crate::v2keys::set_epoch(start);
     let mut depths = [0u8; NUM_KEYS];
-    let mut pressed_vk: [Option<VIRTUAL_KEY>; NUM_KEYS] = [None; NUM_KEYS];
+    let mut pressed: [Option<KeyBinding>; NUM_KEYS] = [None; NUM_KEYS];
 
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -189,17 +189,18 @@ pub fn run_emulator() {
                 break;
             }
         };
-        if !handle_command(&line, &mut depths, &mut pressed_vk, start) {
+        if !handle_command(&line, &mut depths, &mut pressed, start) {
             break;
         }
     }
 
-    for slot in pressed_vk.iter_mut() {
-        if let Some(vk) = slot.take() {
-            crate::send_key(vk, true);
+    for slot in pressed.iter_mut() {
+        if let Some(binding) = slot.take() {
+            crate::combo::release(binding);
         }
     }
     crate::v2keys::shutdown();
+    crate::combo::release_all();
     println!("[emulate] Done.");
 }
 
@@ -211,8 +212,9 @@ mod tests {
     fn parse_key_index_accepts_1_to_num_keys_only() {
         assert_eq!(parse_key_index("1"), Some(0));
         assert_eq!(parse_key_index("20"), Some(19));
+        assert_eq!(parse_key_index("29"), Some(28)); // up to the Tartarus V2 Pro's key29
         assert_eq!(parse_key_index("0"), None);
-        assert_eq!(parse_key_index("21"), None);
+        assert_eq!(parse_key_index("30"), None);
         assert_eq!(parse_key_index("abc"), None);
     }
 
@@ -234,31 +236,31 @@ mod tests {
         crate::set_cfg(crate::config::DriverConfig::defaults());
         let start = Instant::now();
         let mut depths = [0u8; NUM_KEYS];
-        let mut pressed_vk: [Option<VIRTUAL_KEY>; NUM_KEYS] = [None; NUM_KEYS];
+        let mut pressed: [Option<KeyBinding>; NUM_KEYS] = [None; NUM_KEYS];
 
         // Unrecognized/empty input doesn't panic and keeps the loop running.
-        assert!(handle_command("bogus", &mut depths, &mut pressed_vk, start));
-        assert!(handle_command("", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("bogus", &mut depths, &mut pressed, start));
+        assert!(handle_command("", &mut depths, &mut pressed, start));
 
         // A bare tap presses then releases within the same call.
-        assert!(handle_command("5", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_none());
+        assert!(handle_command("5", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_none());
 
         // "down" holds; "up" releases it.
-        assert!(handle_command("5 down", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_some());
-        assert!(handle_command("5 up", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_none());
+        assert!(handle_command("5 down", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_some());
+        assert!(handle_command("5 up", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_none());
 
         // An explicit depth crossing t_on presses; below t_off releases.
-        assert!(handle_command("5 250", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_some());
-        assert!(handle_command("5 0", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_none());
+        assert!(handle_command("5 250", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_some());
+        assert!(handle_command("5 0", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_none());
 
         // Out-of-range depth is rejected without touching state.
-        assert!(handle_command("5 300", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_none());
+        assert!(handle_command("5 300", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_none());
 
         // Malformed `v2` commands are rejected before reaching v2keys (no
         // SendInput) and keep the loop running. (Valid ones would really
@@ -267,19 +269,19 @@ mod tests {
         assert!(!handle_v2_command("0".split_whitespace()));
         assert!(!handle_v2_command("21 down".split_whitespace()));
         assert!(!handle_v2_command("5 sideways".split_whitespace()));
-        assert!(handle_command("v2 bogus", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("v2 bogus", &mut depths, &mut pressed, start));
 
         // "hyper down"/"hyper up" drive CURRENT_LAYER via the default config
         // (layer_switch + momentary), and force-release held keys on the
         // change back to Default only (docs/DESIGN.md §6② step 3).
         crate::hypershift::CURRENT_LAYER.store(0, Ordering::SeqCst);
-        assert!(handle_command("hyper down", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("hyper down", &mut depths, &mut pressed, start));
         assert_eq!(crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst), 1);
-        assert!(handle_command("5 down", &mut depths, &mut pressed_vk, start));
-        assert!(pressed_vk[4].is_some());
-        assert!(handle_command("hyper up", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("5 down", &mut depths, &mut pressed, start));
+        assert!(pressed[4].is_some());
+        assert!(handle_command("hyper up", &mut depths, &mut pressed, start));
         assert_eq!(crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst), 0);
-        assert!(pressed_vk[4].is_none());
+        assert!(pressed[4].is_none());
 
         // Regression check: a key already held under Default when Hyper
         // Shift engages must NOT be force-released on that press edge — it
@@ -291,22 +293,22 @@ mod tests {
         // engaged (reported as "1 and 6 both get typed" against a real
         // config where key01 was "1"/layer1 "6").
         crate::hypershift::CURRENT_LAYER.store(0, Ordering::SeqCst);
-        assert!(handle_command("5 down", &mut depths, &mut pressed_vk, start));
-        let vk_while_default = pressed_vk[4];
+        assert!(handle_command("5 down", &mut depths, &mut pressed, start));
+        let vk_while_default = pressed[4];
         assert!(vk_while_default.is_some());
-        assert!(handle_command("hyper down", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("hyper down", &mut depths, &mut pressed, start));
         assert_eq!(crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst), 1);
         // Still holding the SAME vk it was pressed with (Default's), not
         // force-released and not re-pressed under Layer1's mapping.
-        assert_eq!(pressed_vk[4], vk_while_default);
-        assert!(handle_command("hyper up", &mut depths, &mut pressed_vk, start));
+        assert_eq!(pressed[4], vk_while_default);
+        assert!(handle_command("hyper up", &mut depths, &mut pressed, start));
         assert_eq!(crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst), 0);
-        assert!(pressed_vk[4].is_none()); // NOW force-released, on the return to Default
-        assert!(handle_command("5 up", &mut depths, &mut pressed_vk, start)); // physical release, no-op
+        assert!(pressed[4].is_none()); // NOW force-released, on the return to Default
+        assert!(handle_command("5 up", &mut depths, &mut pressed, start)); // physical release, no-op
 
         // A bare "hyper" tap presses then releases: momentary ends back on
         // Default (0).
-        assert!(handle_command("hyper", &mut depths, &mut pressed_vk, start));
+        assert!(handle_command("hyper", &mut depths, &mut pressed, start));
         assert_eq!(crate::hypershift::CURRENT_LAYER.load(Ordering::SeqCst), 0);
 
         // Toggle mode, 3 layers: each press-edge advances one step,
@@ -344,7 +346,7 @@ mod tests {
         crate::hypershift::CURRENT_LAYER.store(0, Ordering::SeqCst);
 
         // "quit"/"exit" signal the emulator to stop.
-        assert!(!handle_command("quit", &mut depths, &mut pressed_vk, start));
-        assert!(!handle_command("exit", &mut depths, &mut pressed_vk, start));
+        assert!(!handle_command("quit", &mut depths, &mut pressed, start));
+        assert!(!handle_command("exit", &mut depths, &mut pressed, start));
     }
 }

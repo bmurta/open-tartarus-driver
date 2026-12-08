@@ -29,8 +29,12 @@
 // choices made here: it only works for programs that read keys from their
 // window messages (World of Warcraft does; most modern shooters, which use
 // Raw Input or poll the keyboard, ignore it while unfocused). A posted Shift/
-// Ctrl/Alt doesn't change the target's keyboard state, so modifier combos may
-// not register in a background window. And Windows blocks posting to a
+// Ctrl/Alt doesn't change the target's keyboard state, so modifier combos
+// (combo.rs's "CTRL+1" keys: Ctrl and 1 are posted as separate messages, in
+// order) only register in a background window if the program tracks
+// modifiers from its messages — `sendto <program> CTRL+1` tests exactly
+// that. Alt combos are posted as WM_SYSKEY* with the Alt-down bit, like a
+// real keyboard (see key_message). And Windows blocks posting to a
 // program running as administrator unless this driver runs as administrator
 // too (logged once per window).
 //
@@ -38,6 +42,7 @@
 // while targeting is active, so a key press only reads a cached list plus
 // one GetForegroundWindow — never a full enumeration.
 
+use crate::combo::{KeyBinding, Modifier};
 use crate::config::{TargetingConfig, WindowRule};
 use crate::{cfg, eprintln, println};
 use std::collections::HashMap;
@@ -400,6 +405,40 @@ fn post_key(top: isize, vk: VIRTUAL_KEY, key_up: bool, alt_held: bool) -> Result
     }
 }
 
+/// The background-window messages for one press (`key_up` false) or release
+/// of a combo, in a real keyboard's order: modifiers down, key down / key
+/// up, modifiers up in reverse. While Alt is down, the other keys go out as
+/// WM_SYSKEY* (`alt_held`), exactly as the live send path does.
+fn binding_posts(b: KeyBinding, key_up: bool) -> Vec<(VIRTUAL_KEY, bool, bool)> {
+    let has_alt = b.mods.has(Modifier::Alt);
+    let mut posts = Vec::new();
+    if key_up {
+        posts.push((b.key, true, has_alt));
+        let mut alt_held = has_alt;
+        for m in b.mods.iter().rev() {
+            if m == Modifier::Alt {
+                alt_held = false;
+            }
+            posts.push((m.vk(), true, alt_held));
+        }
+    } else {
+        let mut alt_held = false;
+        for m in b.mods.iter() {
+            posts.push((m.vk(), false, alt_held));
+            alt_held |= m == Modifier::Alt;
+        }
+        posts.push((b.key, false, alt_held));
+    }
+    posts
+}
+
+fn post_binding(top: isize, b: KeyBinding, key_up: bool) -> Result<(), PostError> {
+    for (vk, up, alt_held) in binding_posts(b, key_up) {
+        post_key(top, vk, up, alt_held)?;
+    }
+    Ok(())
+}
+
 static WARNED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 fn warn_post_failure_once(hwnd: isize, err: &windows::core::Error) {
@@ -533,18 +572,22 @@ fn print_window_list() {
 /// `tartarus_driver sendto <program> <KEY> [seconds]` waits (default 3 s,
 /// so you can switch to some other window), then posts one tap of KEY to
 /// every window of that program — the exact background path [targeting]
-/// uses — so you can check a game reacts before setting anything up.
+/// uses — so you can check a game reacts before setting anything up. KEY
+/// can be a combo ("CTRL+1"), to check the game sees modifiers too.
 pub fn run_sendto(args: &[String]) {
-    let usage = "Usage: tartarus_driver sendto <program, e.g. Wow.exe or _forever_\\Wow.exe> <key name, e.g. 1 or F> \
-                 [delay seconds, default 3]";
+    let usage = "Usage: tartarus_driver sendto <program, e.g. Wow.exe or _forever_\\Wow.exe> \
+                 <key name or combo, e.g. 1, F or CTRL+1> [delay seconds, default 3]";
     let (Some(program), Some(key_name)) = (args.first(), args.get(1)) else {
         print_window_list();
         println!();
         println!("{usage}");
         return;
     };
-    let Some(vk) = crate::vkname::vk_from_name(key_name) else {
-        eprintln!("\"{key_name}\" is not a key name this driver knows (examples: 1, A, F5, SPACE, LEFT).");
+    let Some(binding) = crate::vkname::binding_from_name(key_name) else {
+        eprintln!(
+            "\"{key_name}\" is not a key name or combo this driver knows (examples: 1, A, F5, SPACE, LEFT, \
+             CTRL+1, ALT+1, CTRL+SHIFT+F5)."
+        );
         return;
     };
     let delay: u64 = match args.get(2).map(|s| s.parse()) {
@@ -572,9 +615,9 @@ pub fn run_sendto(args: &[String]) {
     let foreground = unsafe { GetForegroundWindow() }.0 as isize;
     for w in list_windows().into_iter().filter(|w| rule.matches(w)) {
         let note = if w.hwnd == foreground { " (note: this window WAS focused, so this didn't test the background case)" } else { "" };
-        let down = post_key(w.hwnd, vk, false, false);
+        let down = post_binding(w.hwnd, binding, false);
         std::thread::sleep(Duration::from_millis(40));
-        let up = post_key(w.hwnd, vk, true, false);
+        let up = post_binding(w.hwnd, binding, true);
         match (down, up) {
             (Ok(()), Ok(())) => println!("  sent to {} \"{}\" [{:#x}]{note}", w.process, w.title, w.hwnd),
             (Err(PostError::Closed), _) | (_, Err(PostError::Closed)) => {
@@ -708,6 +751,33 @@ mod tests {
         assert_eq!(key_message(VIRTUAL_KEY(0x31), false, true, 0x02), (WM_SYSKEYDOWN, 0x2002_0001));
         // F10 is a system key on its own.
         assert_eq!(key_message(VK_F10, false, false, 0x44).0, WM_SYSKEYDOWN);
+    }
+
+    #[test]
+    fn sendto_posts_a_combo_in_real_keyboard_order() {
+        let b = |name| crate::vkname::binding_from_name(name).unwrap();
+        let one = VIRTUAL_KEY(0x31);
+        assert_eq!(binding_posts(b("1"), false), vec![(one, false, false)]);
+        assert_eq!(binding_posts(b("1"), true), vec![(one, true, false)]);
+        assert_eq!(
+            binding_posts(b("CTRL+1"), false),
+            vec![(VK_LCONTROL, false, false), (one, false, false)]
+        );
+        assert_eq!(binding_posts(b("CTRL+1"), true), vec![(one, true, false), (VK_LCONTROL, true, false)]);
+        // Keys pressed while Alt is down carry alt_held (-> WM_SYSKEY*);
+        // Alt's own up doesn't, and nothing released after it does.
+        assert_eq!(
+            binding_posts(b("CTRL+ALT+1"), false),
+            vec![(VK_LCONTROL, false, false), (VK_LMENU, false, false), (one, false, true)]
+        );
+        assert_eq!(
+            binding_posts(b("CTRL+ALT+1"), true),
+            vec![(one, true, true), (VK_LMENU, true, false), (VK_LCONTROL, true, false)]
+        );
+        assert_eq!(
+            binding_posts(b("ALT+SHIFT+1"), true),
+            vec![(one, true, true), (VK_LMENU, true, false), (VK_LSHIFT, true, false)]
+        );
     }
 
     #[test]

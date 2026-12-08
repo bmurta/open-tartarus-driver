@@ -1,4 +1,4 @@
-# Tartarus Pro / V2 Standalone Driver
+# Tartarus Pro / V2 / V2 Pro Standalone Driver
 
 **[English](#english)** | **[日本語](#japanese)**
 
@@ -11,13 +11,13 @@
 <a name="english"></a>
 ## English
 
-**`tartarus_driver`** is a from-scratch Rust driver for the Razer Tartarus Pro and Razer Tartarus V2 left-hand gaming keypads that runs on Windows **without Razer Synapse at all** — no background service, no telemetry, no vendor software required. The connected model (Pro or V2) is auto-detected at startup using the same binary, `config.toml` format, and `configui` page.
+**`tartarus_driver`** is a from-scratch Rust driver for the Razer Tartarus Pro, Razer Tartarus V2 and Razer Tartarus V2 Pro left-hand gaming keypads that runs on Windows **without Razer Synapse at all** — no background service, no telemetry, no vendor software required. The connected model (Pro, V2 or V2 Pro) is auto-detected at startup using the same binary, `config.toml` format, and `configui` page.
 
 > **Disclaimer**: This is an independent, community-developed project, not affiliated with, endorsed by, or supported by Razer Inc. "Razer", "Tartarus", "Tartarus Pro", and "Tartarus V2" are trademarks of Razer Inc. Provided as-is, with no warranty (see the [License](#license) section).
 
 ### Features
 
-- **Supports both Razer Tartarus Pro (PID `0x0244`) and Razer Tartarus V2 (PID `0x022B`)** — auto-detected at startup
+- **Supports the Razer Tartarus Pro (PID `0x0244`), Tartarus V2 (PID `0x022B`) and Tartarus V2 Pro (PID `0x02EB`)** — auto-detected at startup. The V2 Pro's 27 analog keys, thumb buttons and thumbstick are read directly over HID (Interception is recommended: on firmware 1.2 the keypad also types its own onboard keys, which the driver blocks through it) — see `USAGE.md` §1.3
 - **Full analog key support (Tartarus Pro only)** — reads the raw 0-255 depth of all 20 optical analog keys directly over HID and converts it to keystrokes with hysteresis-based actuation (no chattering); on the **Tartarus V2** (digital mecha-membrane keys), all 20 keys are intercepted and remapped at the kernel level via [Interception](https://github.com/oblitum/Interception) (held keys send one key-down per press with no auto-repeat, same as the Pro)
 - **Fully remappable, no recompiling** — every key (across 3 layers), the D-pad, the wheel, and middle-click can be reassigned from a browser-based config page (`configui`), including **media/volume keys** as a separate picker category, plus a **live sensitivity calibration view** and **per-key actuation thresholds** (Pro only; hidden on the V2)
 - **D-pad / wheel / middle-click remap** at the kernel level (via [Interception](https://github.com/oblitum/Interception)) — a real keyboard/mouse plugged in at the same time is never affected
@@ -43,8 +43,9 @@ Media/volume keys as their own category in the key picker — here the wheel and
 ### Requirements
 
 - Windows 10/11
-- A Razer Tartarus Pro or Tartarus V2
+- A Razer Tartarus Pro, Tartarus V2 or Tartarus V2 Pro
 - The [Interception](https://github.com/oblitum/Interception) driver:
+  - **Tartarus V2 Pro**: recommended — on firmware 1.2 the keypad also types its onboard keys (`W`/`A`/`S`/`D` on keys 09/14/15/16, `Q`, `E`, `1`–`5`…) next to your remaps, and Interception is what blocks them. Without it everything else (keys, thumb buttons, Hyper Shift, thumbstick) still works.
   - **Tartarus V2**: **REQUIRED** — the V2's 20 main keys are digital keyboard inputs, so remapping keys (as well as the D-pad, wheel, middle-click, and Hyper Shift) requires Interception. Without it, the driver still runs and lighting works, but it logs a warning and all keys just type their onboard defaults.
   - **Tartarus Pro**: optional, but required for D-pad/wheel/middle-click remapping and for Hyper Shift to avoid affecting a real keyboard's Alt key (see "Known limitation" below).
 - **Razer Synapse must be fully closed (task-killed) before running `tartarus_driver`, every time** — right-click its tray icon and quit, or end its GUI process (`RzSynapse`/`RazerCentral`-type process) via Task Manager; its background services can stay running, that's fine. If Synapse's GUI is still running at the same time, it independently injects its own key bindings for the exact same physical input, causing double input (see `USAGE.md`'s Troubleshooting section).

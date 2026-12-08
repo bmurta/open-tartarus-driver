@@ -98,7 +98,10 @@ pub(crate) fn on_trigger_edge_with(pressed: bool, hs: &crate::config::Hypershift
             // happens today in layer_switch/momentary mode's press path
             // (physical Alt suppressed at the hook/Interception level,
             // synthetic Alt sent here) — just without the layer switch.
-            crate::send_key(hs.modifier_key, !pressed);
+            // Sent through combo.rs so a held button counts as a holder of
+            // that modifier: tapping an ALT+1 key meanwhile can't let go of
+            // the button's Alt.
+            crate::combo::send(crate::combo::KeyBinding::plain(hs.modifier_key), !pressed);
             println!(
                 "[hypershift] Hyper Response {} -> sent {} (modifier_key mode)",
                 if pressed { "DOWN" } else { "UP  " },
@@ -144,7 +147,10 @@ unsafe extern "system" fn hypershift_hook_proc(
     if code == HC_ACTION as i32 {
         let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let vk = event.vkCode as u16;
-        if vk == VK_MENU.0 || vk == VK_LMENU.0 || vk == VK_RMENU.0 {
+        // This driver's own injected Alt (an ALT+... combo, or modifier_key
+        // mode) is output, not the Hyper Response button: let it through.
+        let own_output = event.dwExtraInfo == crate::INJECTED_MARKER;
+        if !own_output && (vk == VK_MENU.0 || vk == VK_LMENU.0 || vk == VK_RMENU.0) {
             // Typematic repeats of the held button are filtered out (see
             // TRIGGER_HELD), but still blocked below like the real edge.
             let pressed = match wparam.0 as u32 {

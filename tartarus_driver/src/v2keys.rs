@@ -15,14 +15,15 @@
 // the D-pad already uses: the Interception kernel driver (dpad.rs). dpad.rs
 // recognizes a V2 stroke whose scancode is in SCANCODES below, suppresses the
 // original stroke, and hands the press/release edge to on_key_event(), which
-// decides what (if anything) to send via the existing SendInput-based
-// crate::send_key — using config.toml's [keys] layers, the exact same keymap
-// the Pro's analog path uses.
+// decides what (if anything) to send via combo.rs (a plain key, or a combo
+// like "CTRL+1" — then crate::send_key) — using config.toml's [keys] layers,
+// the exact same keymap the Pro's analog path uses.
 //
 // SEMANTICS (deliberately mirrors the Pro's analog path — process_key_depths
 // and force_keyup_on_layer_change in main.rs — so a config.toml behaves the
 // same on either model):
-//   - DOWN while not held: send the current layer's VK down and RECORD it.
+//   - DOWN while not held: press the current layer's binding (key + any
+//     combo modifiers) and RECORD it.
 //   - DOWN while already held: swallowed, nothing sent. This is either
 //     Windows' typematic auto-repeat (kbdhid generates repeat make codes
 //     below Interception) or the same physical press arriving a second time
@@ -30,7 +31,7 @@
 //     MI_01 Col01 are separate Interception devices, and a key can arrive
 //     through either). The Pro sends exactly one DOWN per physical press, so
 //     the V2 must too — a remapped key must not auto-repeat on its own.
-//   - UP: release the RECORDED VK (the one the key was pressed with), even if
+//   - UP: release the RECORDED binding (the one the key was pressed with), even if
 //     the layer changed while it was held. UP while not held is swallowed
 //     (the duplicate from the second collection, or a key already released
 //     by a config reload).
@@ -59,13 +60,13 @@
 // struct below, which returns Actions instead of sending anything, so it is
 // unit-testable without SendInput.
 
+use crate::combo::{self, KeyBinding};
 use crate::hypershift::CURRENT_LAYER;
-use crate::vkname::vk_to_name;
-use crate::{cfg, println, send_key, MAX_LAYERS, NUM_KEYS};
+use crate::vkname::binding_to_name;
+use crate::{cfg, println, MAX_LAYERS, NUM_KEYS};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
-use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 // The V2's onboard-default scancodes, PC/XT set 1, NON-extended (no E0
 // prefix), indexed by key number - 1: SCANCODES[i] is what key(i+1) sends.
@@ -74,7 +75,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 // report use. LShift (0x2A) is key16 — only in its NON-E0 form; the
 // E0-prefixed 0x2A is a "fake shift" some stacks emit around extended keys,
 // which dpad.rs suppresses separately.
-pub(crate) const SCANCODES: [u16; NUM_KEYS] = [
+/// The Tartarus V2 has 20 keys; the keymaps have room for more (NUM_KEYS,
+/// for the Tartarus V2 Pro), which simply never get a V2 key event.
+pub(crate) const V2_KEYS: usize = 20;
+
+pub(crate) const SCANCODES: [u16; V2_KEYS] = [
     0x02, 0x03, 0x04, 0x05, 0x06, // key01..05: 1 2 3 4 5
     0x0F, 0x10, 0x11, 0x12, 0x13, // key06..10: Tab Q W E R
     0x3A, 0x1E, 0x1F, 0x20, 0x21, // key11..15: CapsLock A S D F
@@ -82,13 +87,13 @@ pub(crate) const SCANCODES: [u16; NUM_KEYS] = [
     0x39, // key20 (thumb): Space
 ];
 
-/// key index (0..NUM_KEYS) for a non-E0 V2 scancode, or None if it is not
+/// key index (0..V2_KEYS) for a non-E0 V2 scancode, or None if it is not
 /// one of the 20 main keys (callers must then fail open and forward it).
 pub(crate) fn key_index_for_scancode(scancode: u16) -> Option<usize> {
     SCANCODES.iter().position(|&s| s == scancode)
 }
 
-type Layers = [[VIRTUAL_KEY; NUM_KEYS]; MAX_LAYERS];
+type Layers = [[KeyBinding; NUM_KEYS]; MAX_LAYERS];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PressReason {
@@ -109,27 +114,28 @@ pub(crate) enum ReleaseReason {
     Reset,
 }
 
-/// One SendInput call the caller must perform, in order.
+/// One binding press/release (combo::press/release) the caller must
+/// perform, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Press {
         idx: usize,
-        vk: VIRTUAL_KEY,
+        binding: KeyBinding,
         layer: usize,
         reason: PressReason,
     },
     Release {
         idx: usize,
-        vk: VIRTUAL_KEY,
+        binding: KeyBinding,
         reason: ReleaseReason,
     },
 }
 
 /// The pure V2 key state machine. Never sends anything itself.
 pub(crate) struct V2KeyState {
-    // Some(vk) = logically down, holding the VK actually sent at press time
-    // (same convention as run_driver's pressed_vk for the Pro).
-    held: [Option<VIRTUAL_KEY>; NUM_KEYS],
+    // Some(binding) = logically down, holding the binding actually pressed
+    // (same convention as run_driver's `pressed` for the Pro).
+    held: [Option<KeyBinding>; NUM_KEYS],
     // The Hyper Shift layer last seen, to detect the return-to-Default edge.
     last_layer: usize,
     // Set by shutdown(): every later event is swallowed, so a key pressed in
@@ -168,16 +174,16 @@ impl V2KeyState {
         // report's process_key_depths loop).
         let mut still_held = [false; NUM_KEYS];
         for (idx, slot) in self.held.iter_mut().enumerate() {
-            if let Some(vk) = slot.take() {
-                actions.push(Action::Release { idx, vk, reason: ReleaseReason::ReturnedToDefault });
+            if let Some(binding) = slot.take() {
+                actions.push(Action::Release { idx, binding, reason: ReleaseReason::ReturnedToDefault });
                 still_held[idx] = no_repress != Some(idx);
             }
         }
         for (idx, &held) in still_held.iter().enumerate() {
             if held {
-                let vk = layers[0][idx];
-                self.held[idx] = Some(vk);
-                actions.push(Action::Press { idx, vk, layer: 0, reason: PressReason::StillHeldAfterReturnToDefault });
+                let binding = layers[0][idx];
+                self.held[idx] = Some(binding);
+                actions.push(Action::Press { idx, binding, layer: 0, reason: PressReason::StillHeldAfterReturnToDefault });
             }
         }
         actions
@@ -194,14 +200,14 @@ impl V2KeyState {
         let layer = layer.min(MAX_LAYERS - 1);
         let mut actions = self.observe_layer_skipping(layer, layers, key_up.then_some(idx));
         if key_up {
-            if let Some(vk) = self.held[idx].take() {
-                actions.push(Action::Release { idx, vk, reason: ReleaseReason::Physical });
+            if let Some(binding) = self.held[idx].take() {
+                actions.push(Action::Release { idx, binding, reason: ReleaseReason::Physical });
             }
             // else: UP while not held -> swallowed (see module doc).
         } else if self.held[idx].is_none() {
-            let vk = layers[layer][idx];
-            self.held[idx] = Some(vk);
-            actions.push(Action::Press { idx, vk, layer, reason: PressReason::Physical });
+            let binding = layers[layer][idx];
+            self.held[idx] = Some(binding);
+            actions.push(Action::Press { idx, binding, layer, reason: PressReason::Physical });
         }
         // else: DOWN while held (typematic repeat / second collection) ->
         // swallowed.
@@ -216,7 +222,7 @@ impl V2KeyState {
         self.held
             .iter_mut()
             .enumerate()
-            .filter_map(|(idx, slot)| slot.take().map(|vk| Action::Release { idx, vk, reason: ReleaseReason::Reset }))
+            .filter_map(|(idx, slot)| slot.take().map(|binding| Action::Release { idx, binding, reason: ReleaseReason::Reset }))
             .collect()
     }
 
@@ -229,7 +235,7 @@ impl V2KeyState {
 }
 
 // ---------------------------------------------------------------------------
-// Process-wide instance + the SendInput side
+// Process-wide instance + the sending side
 // ---------------------------------------------------------------------------
 
 static STATE: Mutex<V2KeyState> = Mutex::new(V2KeyState::new());
@@ -260,8 +266,8 @@ fn current_layer() -> usize {
 fn perform(actions: &[Action]) {
     for action in actions {
         match *action {
-            Action::Press { vk, .. } => send_key(vk, false),
-            Action::Release { vk, .. } => send_key(vk, true),
+            Action::Press { binding, .. } => combo::press(binding),
+            Action::Release { binding, .. } => combo::release(binding),
         }
     }
 }
@@ -270,7 +276,7 @@ fn log_actions(actions: &[Action]) {
     let t = EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64();
     for action in actions {
         match *action {
-            Action::Press { idx, vk, layer, reason } => {
+            Action::Press { idx, binding, layer, reason } => {
                 let note = match reason {
                     PressReason::Physical => "",
                     PressReason::StillHeldAfterReturnToDefault => ", re-pressed: still held after Hyper Shift returned to Default",
@@ -279,16 +285,16 @@ fn log_actions(actions: &[Action]) {
                     "[t={t:>8.3}s] key{:02} DOWN (V2, layer={}{note}) -> {}",
                     idx + 1,
                     crate::layer_name(layer),
-                    vk_to_name(vk)
+                    binding_to_name(binding)
                 );
             }
-            Action::Release { idx, vk, reason } => {
+            Action::Release { idx, binding, reason } => {
                 let note = match reason {
                     ReleaseReason::Physical => "",
                     ReleaseReason::ReturnedToDefault => ", forced: Hyper Shift returned to Default",
                     ReleaseReason::Reset => ", forced: config reload/shutdown",
                 };
-                println!("[t={t:>8.3}s] key{:02} UP   (V2{note}) -> {}", idx + 1, vk_to_name(vk));
+                println!("[t={t:>8.3}s] key{:02} UP   (V2{note}) -> {}", idx + 1, binding_to_name(binding));
             }
         }
     }
@@ -340,11 +346,11 @@ mod tests {
     }
 
     fn press(idx: usize, layer: usize, reason: PressReason) -> Action {
-        Action::Press { idx, vk: layers()[layer][idx], layer, reason }
+        Action::Press { idx, binding: layers()[layer][idx], layer, reason }
     }
 
     fn release(idx: usize, layer_pressed_with: usize, reason: ReleaseReason) -> Action {
-        Action::Release { idx, vk: layers()[layer_pressed_with][idx], reason }
+        Action::Release { idx, binding: layers()[layer_pressed_with][idx], reason }
     }
 
     #[test]
@@ -372,7 +378,7 @@ mod tests {
             ScanCode::C,
             ScanCode::Space,
         ];
-        assert_eq!(guide.len(), NUM_KEYS);
+        assert_eq!(guide.len(), V2_KEYS);
         for (idx, code) in guide.iter().enumerate() {
             assert_eq!(SCANCODES[idx], *code as u16, "key{:02}", idx + 1);
             assert_eq!(key_index_for_scancode(*code as u16), Some(idx));
@@ -381,8 +387,8 @@ mod tests {
         let mut sorted = SCANCODES.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), NUM_KEYS);
-        let mut seen = [false; NUM_KEYS];
+        assert_eq!(sorted.len(), V2_KEYS);
+        let mut seen = [false; V2_KEYS];
         for code in SCANCODES {
             seen[key_index_for_scancode(code).unwrap()] = true;
         }
@@ -513,6 +519,38 @@ mod tests {
         assert_eq!(s.shutdown(), vec![release(5, 0, ReleaseReason::Reset)]);
         assert_eq!(s.key_event(6, false, 0, &layers()), vec![]);
         assert_eq!(s.observe_layer(0, &layers()), vec![]);
+    }
+
+    #[test]
+    fn combos_are_recorded_and_released_whole_across_a_layer_change() {
+        let combo = |name| crate::vkname::binding_from_name(name).unwrap();
+        let mut custom = layers();
+        custom[0][1] = combo("CTRL+1");
+        custom[1][1] = combo("SHIFT+ALT+F1");
+        let mut s = V2KeyState::new();
+        s.observe_layer(1, &custom);
+        assert_eq!(
+            s.key_event(1, false, 1, &custom),
+            vec![Action::Press { idx: 1, binding: combo("SHIFT+ALT+F1"), layer: 1, reason: PressReason::Physical }]
+        );
+        // Back to Default while held: the Layer1 combo is released as a
+        // whole, then the key is re-pressed as its Default combo.
+        assert_eq!(
+            s.observe_layer(0, &custom),
+            vec![
+                Action::Release { idx: 1, binding: combo("SHIFT+ALT+F1"), reason: ReleaseReason::ReturnedToDefault },
+                Action::Press {
+                    idx: 1,
+                    binding: combo("CTRL+1"),
+                    layer: 0,
+                    reason: PressReason::StillHeldAfterReturnToDefault
+                },
+            ]
+        );
+        assert_eq!(
+            s.key_event(1, true, 0, &custom),
+            vec![Action::Release { idx: 1, binding: combo("CTRL+1"), reason: ReleaseReason::Physical }]
+        );
     }
 
     #[test]

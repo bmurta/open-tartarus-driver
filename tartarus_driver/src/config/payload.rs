@@ -3,11 +3,21 @@
 // required and the first invalid name aborts the whole save with a specific
 // error message — see the module doc comment in config/mod.rs.
 
-use super::{build_effect, DriverConfig, MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS};
+use super::{
+    build_effect, DriverConfig, StickMode, StickOrientation, StickSide, MAX_TARGET_FIELD_LEN, MAX_TARGET_WINDOWS,
+    THUMBSTICK_DEADZONE_RANGE, THUMBSTICK_ROTATIONS,
+};
 use crate::lighting::{Effect, LightingConfig, ProfileLedColor, WaveDirection};
-use crate::vkname::{vk_from_name, vk_to_name};
+use crate::vkname::{binding_from_name, binding_to_name, vk_from_name, vk_to_name};
 use crate::NUM_KEYS;
 use serde::{Deserialize, Serialize};
+
+// A main-key entry as config.toml stores it: the canonical spelling
+// ("ctrl + 1" -> "CTRL+1") when it parses, else unchanged. Only called on
+// already-validated payloads, so the fallback never actually triggers.
+fn canonical_binding_name(name: &str) -> String {
+    binding_from_name(name).map_or_else(|| name.to_string(), binding_to_name)
+}
 
 // One [[targeting.windows]] entry as the configui page edits it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -18,9 +28,11 @@ pub struct TargetWindowPayload {
 
 #[derive(Serialize, Deserialize)]
 pub struct ConfigPayload {
-    pub keys_default: Vec<String>, // exactly NUM_KEYS entries, key01..key20 in order
-    pub keys_layer1: Vec<String>,  // exactly NUM_KEYS entries, key01..key20 in order
-    pub keys_layer2: Vec<String>,  // exactly NUM_KEYS entries, key01..key20 in order
+    // Exactly NUM_KEYS entries each, key01..key20 in order. Each is a key
+    // name or a combo ("CTRL+1" — see vkname::binding_from_name).
+    pub keys_default: Vec<String>,
+    pub keys_layer1: Vec<String>,
+    pub keys_layer2: Vec<String>,
     pub hypershift_mode: String,          // "layer_switch" | "modifier_key"
     pub hypershift_switch_style: String,  // "momentary" | "toggle"
     pub hypershift_layer_count: u8,       // 2 | 3
@@ -32,6 +44,16 @@ pub struct ConfigPayload {
     pub wheel_up: String,
     pub wheel_down: String,
     pub middle_click: String,
+    pub thumbstick_mode: String,        // "analog" | "keys" (Tartarus V2 Pro)
+    pub thumbstick_stick: String,       // "keypad" | "left" | "right"
+    pub thumbstick_orientation: String, // "keypad" | "default" | "rotated"
+    pub thumbstick_up: String,
+    pub thumbstick_down: String,
+    pub thumbstick_left: String,
+    pub thumbstick_right: String,
+    pub thumbstick_click: String,
+    pub thumbstick_deadzone: u8, // percent, THUMBSTICK_DEADZONE_RANGE
+    pub thumbstick_rotate: u16,  // 0 | 90 | 180 | 270
     pub t_on: u8,
     pub t_off: u8,
     // Per-key overrides, exactly NUM_KEYS entries each, key01..key20 in
@@ -83,9 +105,9 @@ impl ConfigPayload {
         let (lighting_effect, lighting_color, lighting_brightness, lighting_wave_direction, lighting_reactive_speed) =
             lighting_to_payload_fields(&cfg.lighting);
         ConfigPayload {
-            keys_default: cfg.analog.layers[0].iter().map(|vk| vk_to_name(*vk)).collect(),
-            keys_layer1: cfg.analog.layers[1].iter().map(|vk| vk_to_name(*vk)).collect(),
-            keys_layer2: cfg.analog.layers[2].iter().map(|vk| vk_to_name(*vk)).collect(),
+            keys_default: cfg.analog.layers[0].iter().map(|b| binding_to_name(*b)).collect(),
+            keys_layer1: cfg.analog.layers[1].iter().map(|b| binding_to_name(*b)).collect(),
+            keys_layer2: cfg.analog.layers[2].iter().map(|b| binding_to_name(*b)).collect(),
             hypershift_mode: cfg.hypershift.mode.as_str().to_string(),
             hypershift_switch_style: cfg.hypershift.switch_style.as_str().to_string(),
             hypershift_layer_count: cfg.hypershift.layer_count,
@@ -97,6 +119,16 @@ impl ConfigPayload {
             wheel_up: vk_to_name(cfg.dpad.wheel_up),
             wheel_down: vk_to_name(cfg.dpad.wheel_down),
             middle_click: vk_to_name(cfg.dpad.middle_click),
+            thumbstick_mode: cfg.thumbstick.mode.as_str().to_string(),
+            thumbstick_stick: cfg.thumbstick.stick.as_str().to_string(),
+            thumbstick_orientation: cfg.thumbstick.orientation.as_str().to_string(),
+            thumbstick_up: vk_to_name(cfg.thumbstick.up),
+            thumbstick_down: vk_to_name(cfg.thumbstick.down),
+            thumbstick_left: vk_to_name(cfg.thumbstick.left),
+            thumbstick_right: vk_to_name(cfg.thumbstick.right),
+            thumbstick_click: vk_to_name(cfg.thumbstick.click),
+            thumbstick_deadzone: cfg.thumbstick.deadzone,
+            thumbstick_rotate: cfg.thumbstick.rotate,
             t_on: cfg.actuation.t_on,
             t_off: cfg.actuation.t_off,
             per_key_t_on: cfg.actuation.per_key.iter().map(|p| p.map(|(on, _)| on)).collect(),
@@ -147,14 +179,21 @@ impl ConfigPayload {
                 Err(format!("{label}: \"{name}\" is not a recognized key name"))
             }
         };
-        for (i, name) in self.keys_default.iter().enumerate() {
-            check(format!("keys.default.key{:02}", i + 1), name)?;
-        }
-        for (i, name) in self.keys_layer1.iter().enumerate() {
-            check(format!("keys.layer1.key{:02}", i + 1), name)?;
-        }
-        for (i, name) in self.keys_layer2.iter().enumerate() {
-            check(format!("keys.layer2.key{:02}", i + 1), name)?;
+        // The 20 main keys also accept combos ("CTRL+1"); everything else
+        // below is a single key.
+        for (section, names) in [
+            ("keys.default", &self.keys_default),
+            ("keys.layer1", &self.keys_layer1),
+            ("keys.layer2", &self.keys_layer2),
+        ] {
+            for (i, name) in names.iter().enumerate() {
+                if binding_from_name(name).is_none() {
+                    return Err(format!(
+                        "{section}.key{:02}: \"{name}\" is not a recognized key name or combo (like \"CTRL+1\")",
+                        i + 1
+                    ));
+                }
+            }
         }
         if self.hypershift_mode != "layer_switch" && self.hypershift_mode != "modifier_key" {
             return Err(format!(
@@ -183,8 +222,42 @@ impl ConfigPayload {
             ("wheel.up", &self.wheel_up),
             ("wheel.down", &self.wheel_down),
             ("middle_click.key", &self.middle_click),
+            ("thumbstick.up", &self.thumbstick_up),
+            ("thumbstick.down", &self.thumbstick_down),
+            ("thumbstick.left", &self.thumbstick_left),
+            ("thumbstick.right", &self.thumbstick_right),
+            ("thumbstick.click", &self.thumbstick_click),
         ] {
             check(label.into(), name)?;
+        }
+        if StickMode::from_str(&self.thumbstick_mode).is_none() {
+            return Err(format!(
+                "thumbstick.mode: \"{}\" must be \"analog\" or \"keys\"",
+                self.thumbstick_mode
+            ));
+        }
+        if StickSide::from_str(&self.thumbstick_stick).is_none() {
+            return Err(format!(
+                "thumbstick.stick: \"{}\" must be \"keypad\", \"left\" or \"right\"",
+                self.thumbstick_stick
+            ));
+        }
+        if StickOrientation::from_str(&self.thumbstick_orientation).is_none() {
+            return Err(format!(
+                "thumbstick.orientation: \"{}\" must be \"keypad\", \"default\" or \"rotated\"",
+                self.thumbstick_orientation
+            ));
+        }
+        if !THUMBSTICK_DEADZONE_RANGE.contains(&self.thumbstick_deadzone) {
+            return Err(format!(
+                "thumbstick.deadzone: {} must be between {} and {}",
+                self.thumbstick_deadzone,
+                THUMBSTICK_DEADZONE_RANGE.start(),
+                THUMBSTICK_DEADZONE_RANGE.end()
+            ));
+        }
+        if !THUMBSTICK_ROTATIONS.contains(&self.thumbstick_rotate) {
+            return Err(format!("thumbstick.rotate: {} must be 0, 90, 180 or 270", self.thumbstick_rotate));
         }
         if self.t_off >= self.t_on {
             return Err(format!(
@@ -256,17 +329,16 @@ impl ConfigPayload {
 
     fn to_toml_string(&self) -> String {
         use std::fmt::Write as _;
-        let mut s = String::from("# tartarus_driver key remap config — generated by `configui`\n\n[keys.default]\n");
-        for (i, name) in self.keys_default.iter().enumerate() {
-            writeln!(s, "key{:02} = \"{name}\"", i + 1).unwrap();
-        }
-        s.push_str("\n[keys.layer1]\n");
-        for (i, name) in self.keys_layer1.iter().enumerate() {
-            writeln!(s, "key{:02} = \"{name}\"", i + 1).unwrap();
-        }
-        s.push_str("\n[keys.layer2]\n");
-        for (i, name) in self.keys_layer2.iter().enumerate() {
-            writeln!(s, "key{:02} = \"{name}\"", i + 1).unwrap();
+        let mut s = String::from("# tartarus_driver key remap config — generated by `configui`\n");
+        for (section, names) in [
+            ("keys.default", &self.keys_default),
+            ("keys.layer1", &self.keys_layer1),
+            ("keys.layer2", &self.keys_layer2),
+        ] {
+            write!(s, "\n[{section}]\n").unwrap();
+            for (i, name) in names.iter().enumerate() {
+                writeln!(s, "key{:02} = \"{}\"", i + 1, canonical_binding_name(name)).unwrap();
+            }
         }
         write!(
             s,
@@ -282,6 +354,22 @@ impl ConfigPayload {
         .unwrap();
         write!(s, "\n[wheel]\nup = \"{}\"\ndown = \"{}\"\n", self.wheel_up, self.wheel_down).unwrap();
         write!(s, "\n[middle_click]\nkey = \"{}\"\n", self.middle_click).unwrap();
+        write!(
+            s,
+            "\n[thumbstick]\nmode = \"{}\"\nstick = \"{}\"\norientation = \"{}\"\nup = \"{}\"\ndown = \"{}\"\n\
+             left = \"{}\"\nright = \"{}\"\nclick = \"{}\"\ndeadzone = {}\nrotate = {}\n",
+            self.thumbstick_mode,
+            self.thumbstick_stick,
+            self.thumbstick_orientation,
+            self.thumbstick_up,
+            self.thumbstick_down,
+            self.thumbstick_left,
+            self.thumbstick_right,
+            self.thumbstick_click,
+            self.thumbstick_deadzone,
+            self.thumbstick_rotate
+        )
+        .unwrap();
         write!(s, "\n[actuation]\nt_on = {}\nt_off = {}\n", self.t_on, self.t_off).unwrap();
         let overrides: Vec<(usize, u8, u8)> = (0..NUM_KEYS)
             .filter_map(|i| match (self.per_key_t_on[i], self.per_key_t_off[i]) {
@@ -378,7 +466,7 @@ mod tests {
     #[test]
     fn keys_layer2_round_trips_and_is_validated() {
         let cfg = DriverConfig::defaults();
-        assert_eq!(cfg.analog.layers[2], crate::LAYER2_TEST_KEYMAP);
+        assert_eq!(cfg.analog.layers[2], crate::LAYER2_TEST_KEYMAP.map(crate::combo::KeyBinding::plain));
         let mut payload = ConfigPayload::from_driver_config(&cfg);
         assert_eq!(payload.keys_layer2.len(), NUM_KEYS);
 
@@ -390,6 +478,82 @@ mod tests {
         let toml_text = payload.to_toml_string();
         assert!(toml_text.contains("[keys.layer2]"));
         assert!(toml_text.contains("key01 = \"Z\""));
+    }
+
+    #[test]
+    fn key_combos_validate_and_round_trip_through_toml() {
+        let mut payload = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+        payload.keys_default[1] = "CTRL+1".to_string();
+        payload.keys_default[2] = "alt + 1".to_string();
+        payload.keys_layer1[0] = "Ctrl+Shift+Alt+F5".to_string();
+        assert!(payload.validate().is_ok());
+
+        let toml_text = payload.to_toml_string();
+        assert!(toml_text.contains("key02 = \"CTRL+1\""));
+        assert!(toml_text.contains("key03 = \"ALT+1\"")); // saved in canonical form
+        assert!(toml_text.contains("key01 = \"CTRL+SHIFT+ALT+F5\""));
+
+        let path = std::env::temp_dir().join("tartarus_test_key_combos_round_trip.toml");
+        std::fs::write(&path, &toml_text).unwrap();
+        let cfg = super::super::load::try_reload_from_for_tests(&path).expect("generated TOML must parse");
+        let _ = std::fs::remove_file(&path);
+        let reloaded = ConfigPayload::from_driver_config(&cfg);
+        assert_eq!(reloaded.keys_default[1], "CTRL+1");
+        assert_eq!(reloaded.keys_default[2], "ALT+1");
+        assert_eq!(reloaded.keys_layer1[0], "CTRL+SHIFT+ALT+F5");
+        assert_eq!(reloaded.keys_default[0], "1");
+    }
+
+    #[test]
+    fn bad_key_combos_and_combos_outside_the_main_keys_are_rejected() {
+        let mut payload = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+        payload.keys_layer2[4] = "CTRL+CTRL+1".to_string();
+        assert!(payload.validate().unwrap_err().contains("keys.layer2.key05"));
+        payload.keys_layer2[4] = "SHIFT+5".to_string();
+        assert!(payload.validate().is_ok());
+
+        payload.dpad_left = "CTRL+1".to_string();
+        assert!(payload.validate().unwrap_err().contains("dpad.left"));
+        payload.dpad_left = "K".to_string();
+        payload.hypershift_modifier_key = "CTRL+1".to_string();
+        assert!(payload.validate().unwrap_err().contains("hypershift.modifier_key"));
+    }
+
+    #[test]
+    fn thumbstick_round_trips_and_is_validated() {
+        let mut payload = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+        assert_eq!(payload.thumbstick_mode, "analog");
+        assert_eq!((payload.thumbstick_stick.as_str(), payload.thumbstick_orientation.as_str()), ("keypad", "keypad"));
+        assert_eq!((payload.thumbstick_deadzone, payload.thumbstick_rotate), (40, 0));
+        payload.thumbstick_mode = "keys".to_string();
+        payload.thumbstick_stick = "left".to_string();
+        payload.thumbstick_orientation = "rotated".to_string();
+        payload.thumbstick_up = "UP".to_string();
+        payload.thumbstick_rotate = 180;
+        assert!(payload.validate().is_ok());
+
+        let path = std::env::temp_dir().join("tartarus_test_thumbstick_round_trip.toml");
+        std::fs::write(&path, payload.to_toml_string()).unwrap();
+        let cfg = super::super::load::try_reload_from_for_tests(&path).expect("generated TOML must parse");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cfg.thumbstick.mode, StickMode::Keys);
+        assert_eq!(cfg.thumbstick.stick, StickSide::Left);
+        assert_eq!(cfg.thumbstick.orientation, StickOrientation::Rotated);
+        assert_eq!(cfg.thumbstick.rotate, 180);
+        assert_eq!(vk_to_name(cfg.thumbstick.up), "UP");
+
+        for (field, bad) in [("mode", 0), ("deadzone", 1), ("rotate", 2), ("key", 3), ("stick", 4), ("orientation", 5)] {
+            let mut p = ConfigPayload::from_driver_config(&DriverConfig::defaults());
+            match bad {
+                0 => p.thumbstick_mode = "joystick".to_string(),
+                1 => p.thumbstick_deadzone = 5,
+                2 => p.thumbstick_rotate = 45,
+                4 => p.thumbstick_stick = "middle".to_string(),
+                5 => p.thumbstick_orientation = "sideways".to_string(),
+                _ => p.thumbstick_click = "NOT_A_KEY".to_string(),
+            }
+            assert!(p.validate().unwrap_err().contains("thumbstick"), "{field}");
+        }
     }
 
     #[test]

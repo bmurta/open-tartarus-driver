@@ -13,6 +13,7 @@
 - The [Interception](https://github.com/oblitum/Interception) driver (one-time setup — see "Known limitation / extra setup step" in `README.md`):
   - **Tartarus V2**: **REQUIRED**. Without Interception installed (and `interception.dll` placed next to `tartarus_driver.exe`), the driver still starts and lighting works, but it logs a warning and the V2's keys simply type their onboard defaults instead of your remaps.
   - **Tartarus Pro**: optional, but required to use D-pad/wheel/middle-click remapping and device-aware Hypershift (without it, the analog keys and Hypershift still work, though a real keyboard's Alt+Tab is blocked while running).
+  - **Tartarus V2 Pro**: recommended. On firmware 1.2 the keypad also types its onboard keys next to your remaps (section 1.3); Interception blocks them. Without it everything else works.
 
 ### 1.2 Tartarus V2 notes
 
@@ -31,6 +32,18 @@ The Tartarus V2 shares the exact same physical layout as the Pro (keys 01–19, 
 - **No sensitivity / actuation settings**: Because the V2 has no analog depth, actuation thresholds and live calibration do not apply — `configui` hides the sensitivity/calibration panel when a V2 is detected, and `[actuation]` in `config.toml` is ignored.
 - **Lighting and layer indicator LEDs**: Main RGB lighting effects work the same as on the Pro. In addition, the side layer/keymap indicator LEDs are confirmed present and functional on the V2 (whereas they never lit on the Pro).
 - **Synapse and anti-cheat**: Just like on the Pro, Synapse's GUI must be fully closed before running the driver, and the same anti-cheat caveats (section 7) apply equally.
+
+### 1.3 Tartarus V2 Pro notes
+
+The **Razer Tartarus V2 Pro** (`PID 0x02EB`, 2026) is a different design from the other two: **27 analog keys**, a **thumbstick** instead of the D-pad, **no scroll wheel**, and 3 thumb buttons (**Hypershift**, **Keymap Cycle**, **Profile Cycle**). Its protocol was worked out with the driver's own `probe` command on a real V2 Pro (firmware v1.0); the driver logs `"Detected Razer Tartarus V2 Pro"` when it finds one.
+
+- **Analog keys, like the Pro**: at startup the driver switches the keypad into analog mode, reads each key's press depth and turns it into keystrokes with your actuation points (section 4 and the live calibration work the same way). When the driver quits, the keypad goes back to its normal mode.
+- **Interception blocks the onboard keys**: keys, thumb buttons and thumbstick are all read directly over HID, but on firmware **1.2** the keypad keeps typing its onboard keymap while the driver runs (`` ` `` `1`–`5` / `Tab` `Q` `W` `E` `R` `T` / `CapsLock` `A` `S` `D` `F` `G` / `Shift` `Z` `X` `C` `V` / `Ctrl` `B` `I` `Space` — so keys 09/14/15/16 act as `W`/`A`/`S`/`D` on top of your remap). The driver blocks those keystrokes through Interception (`Tartarus V2 Pro typed scancode=... — blocked` in `logs/run.log`, once per key); a real keyboard is never touched. Without Interception, everything else still works.
+- **Keys**: `key01`–`key27` are the 27 keys, numbered as printed on the keycaps. `key28` is the **Keymap Cycle** button and `key29` the **Profile Cycle** button — while the driver runs they don't switch onboard keymaps/profiles, they're ordinary keys (with layers and combos). The **Hypershift** button drives Hyper Shift (section 6).
+- **Thumbstick** (`configui`'s Thumbstick panel, `[thumbstick]` in `config.toml`): **Analog** (default) leaves its input alone — to Windows and games it's an Xbox controller stick. **Keys** makes it hold keys like the old D-pad (default `W`/`S`/`A`/`D`, a diagonal holds two, and clicking the stick in sends `SPACE`), with an adjustable push threshold. In Keys mode, games that read controllers still see the stick as well.
+  - **Left or right stick, and orientation** (Analog mode): out of the box the keypad reports the thumbstick as the controller's **right** stick, mounted turned (pushing it up reads as *right*). With firmware **1.2 or newer** (installed through Razer Synapse) the keypad itself can report it as the **left** stick — what most games move your character with — and **rotated**, so pushing up reads as up. Pick **Controller stick** and **Orientation** in the Thumbstick panel (`stick = "left"`, `orientation = "rotated"`); the driver writes them to the keypad's active onboard profile at startup and whenever you save, only when they differ, and they stay on the keypad after the driver quits (Razer Synapse / Synapse Web show and change the same settings). The default, *Keep the keypad's setting*, never writes anything. On older firmware these two settings are ignored (logged once).
+  - Keys mode corrects for the keypad's orientation by itself, so pushing up presses the up key either way; **Extra rotation** (`rotate`) turns the directions further if you hold the keypad another way.
+- **Not verified yet**: lighting effects and the layer indicator LED (the commands are sent the same way as on the other models; a failure is logged in `logs/run.log`), and the keycap numbering (taken from one press-every-key-in-order run — if a key acts as a different number, tell us).
 
 ### 1.5 Folder layout
 
@@ -121,7 +134,7 @@ cd tartarus_driver
 cargo run --release -- configui
 ```
 
-Open the URL shown in the console (`http://127.0.0.1:7878/`) in your browser. You'll see pickers for the 20 keys (Default/Layer1/Layer2 each), a "Hyper Shift" panel (mode/switch style/layer count/modifier key), the D-pad, the wheel, and middle-click — pick the keys you want and click "Save". Each key picker has a small category dropdown next to it ("Basic" or "Media Control") to narrow the list before picking the actual key.
+Open the URL shown in the console (`http://127.0.0.1:7878/`) in your browser. You'll see pickers for the 20 keys (Default/Layer1/Layer2 each), a "Hyper Shift" panel (mode/switch style/layer count/modifier key), the D-pad, the wheel, and middle-click — pick the keys you want and click "Save". Each key picker has a small category dropdown next to it ("Basic" or "Media Control") to narrow the list before picking the actual key. The 20 keys also have a modifier dropdown in front (`—`, `Ctrl+`, `Shift+`, `Alt+`, `Ctrl+Shift+`, ...) for sending a key combo — see "Key combos" below.
 
 The page itself has a language switcher (top right, English/日本語). Switching it re-translates the page immediately and is saved right away (independent of the "Save" button below) — it's remembered the next time you open `configui`, in `config.toml`'s `[configui]` section. Defaults to English.
 
@@ -138,9 +151,26 @@ Copy `config.example.toml` to `config.toml` and edit the values. Valid key names
 - Single letters: `"A"`–`"Z"`
 - Function keys: `"F1"`–`"F24"`
 - D-pad directions: `"LEFT"` / `"UP"` / `"RIGHT"` / `"DOWN"`
-- Others: `"SPACE"` `"ENTER"` `"TAB"` `"ESCAPE"` `"BACKSPACE"` `"LSHIFT"` `"RSHIFT"` `"LCTRL"` `"RCTRL"` `"LALT"` `"RALT"` `"HOME"` `"END"` `"PAGEUP"` `"PAGEDOWN"` `"INSERT"` `"DELETE"`
+- Others: `"SPACE"` `"ENTER"` `"TAB"` `"ESCAPE"` `"GRAVE"` (the `` ` `` key left of `1`; `` "`" `` works too) `"BACKSPACE"` `"LSHIFT"` `"RSHIFT"` `"LCTRL"` `"RCTRL"` `"LALT"` `"RALT"` `"HOME"` `"END"` `"PAGEUP"` `"PAGEDOWN"` `"INSERT"` `"DELETE"`
 
 An unrecognized key name falls back to the built-in default for that one key, with a warning in `logs/run.log` (the driver never crashes over this).
+
+#### Key combos (Ctrl/Shift/Alt + key)
+
+Any of the main keys (in any layer) can send a key combo: put one or more modifiers in front of the key name, joined by `+`:
+
+```toml
+[keys.default]
+key02 = "CTRL+1"
+key03 = "ALT+1"
+key04 = "CTRL+SHIFT+F5"
+```
+
+- Modifiers are `CTRL`, `SHIFT` and `ALT` (any order, case-insensitive; `configui` saves them as `CTRL+SHIFT+ALT+key`). The left-hand Ctrl/Shift/Alt keys are sent.
+- The combo is **held** while you hold the keypad key, exactly like pressing it on a keyboard: modifiers go down, then the key; on release the key goes up, then the modifiers. So holding a combo key and pressing another key meanwhile gives that key the modifier too (hold `CTRL+1`, press a key mapped to `3` → Ctrl+3).
+- Two keys that share a modifier can be held together: releasing one keeps the modifier down for the other. Hyper Shift's modifier-key mode and keys mapped to `LCTRL`/`LSHIFT`/`LALT` share it the same way.
+- Combos are only for the main keys (`key01`…) — the D-pad, wheel, middle-click, thumbstick and Hyper Shift's modifier key take a single key. Media keys can't have modifiers in `configui`.
+- With **Target windows** (§6.5), a combo sent to a *background* window only works if that program reads modifiers from its window messages. Test it first: `tartarus_driver sendto Wow.exe CTRL+1`.
 
 ### 4. Adjusting sensitivity (actuation point) — Tartarus Pro only
 
@@ -224,12 +254,13 @@ Some games ignore this driver's input entirely, or refuse to launch while it's r
 |---|---|
 | Analog keys do nothing (Pro) | Confirm Synapse's GUI is really closed (`Get-Process \| Where ProcessName -match 'Razer\|Synapse'` should show no GUI-looking process). Unplugging/replugging the device can also help |
 | V2 keys type `1`/`2`/`3`/`Tab`/`Q`… instead of my remaps | Interception is not installed or `interception.dll` is missing next to `tartarus_driver.exe`; check `logs/run.log` for a `WARNING` mentioning Interception, and follow the setup steps in `README.md`'s "Known limitation / extra setup step" |
+| V2 Pro keys do my remap **and** something else (keys 09/14/15/16 move like `W`/`A`/`S`/`D`) | The keypad's onboard keymap leaking through (firmware 1.2). Check `logs/run.log` for a `WARNING` mentioning Interception: either it isn't installed, or it has no free keyboard slot for the keypad (happens after unplugging/replugging or a firmware update — restart Windows) |
 | Keys work in Notepad/most apps but not in one specific game | Likely that game's anti-cheat blocking synthetic input — see section 7 above. Not fixable from this driver's side |
 | D-pad/wheel still act as native arrow keys/scroll too (double input) | Check the startup log for `WARNING: interception.dll could not be loaded` or `Interception::new() returned None`. The former usually means the kernel driver is installed but `interception.dll` itself wasn't copied next to `tartarus_driver.exe` (step 4 in README's "Known limitation") — this is easy to miss since the kernel driver install alone doesn't produce any error, just this fallback |
 | Saved in `configui` but nothing changed | Wait ~1s — the running driver picks up `config.toml` changes automatically. Check `logs/run.log` for `config.toml reloaded` (or a `WARNING: ... keeping the previous settings` if the file has a syntax error) |
 | No tray icon in `tray` mode | Check `logs/run.log` for `[tray] WARNING: ...` (window class registration / window creation / icon add failure). Right after an Explorer restart, try relaunching `tray` |
 | Some keys in `config.toml` stay at their default | Check `logs/run.log` for `WARNING: config.toml [...] is not a recognized key name`. See section 3 above for valid key names |
-| A real keyboard/mouse started behaving oddly | Interception/the hook only ever targets the Tartarus Pro or V2's hardware ID (VID `0x1532` / PID `0x0244` or `0x022B`) — fail-open by design. If this still happens, it's a bug; please save `logs/run.log` for investigation |
+| A real keyboard/mouse started behaving oddly | Interception/the hook only ever targets the Tartarus Pro, V2 or V2 Pro's hardware ID (VID `0x1532` / PID `0x0244`, `0x022B` or `0x02EB`) — fail-open by design. If this still happens, it's a bug; please save `logs/run.log` for investigation |
 | Lighting was configured but nothing changes | Check `logs/run.log` for a `Lighting: effect set to "..."` line (if missing, `[lighting]`'s `effect` is still `"none"`, or the config wasn't loaded). A `WARNING: failed to send lighting ...` means the HID write itself failed |
 
 ---
@@ -243,6 +274,7 @@ Some games ignore this driver's input entirely, or refuse to launch while it's r
 - [Interception](https://github.com/oblitum/Interception)ドライバのセットアップ(初回のみ。手順は`README.md`の「既知の制約 / セットアップ追加手順」を参照):
   - **Tartarus V2**: **必須**。Interceptionがインストールされていない(または`interception.dll`が`tartarus_driver.exe`の隣に置かれていない)場合、ドライバ自体は起動しライティングも動くが、ログに警告が出力され、V2のキーを押してもリマップされず本体の初期割り当てがそのまま入力される。
   - **Tartarus Pro**: 任意。ただし十字キー・ホイール・ホイールクリックのリマップと、デバイス判別付きのHypershiftを使うには必要(未インストールでもアナログキーとHypershift自体は動くが、動作中は実キーボードのAlt+Tabがブロックされる)。
+  - **Tartarus V2 Pro**: 推奨。ファームウェア1.2では、キーパッドがリマップとは別にオンボードのキーも入力してしまう(1.3節)。Interceptionがそれをブロックする。無くてもそれ以外は動作する。
 
 ### 1.2 Tartarus V2 についての補足
 
@@ -261,6 +293,18 @@ Tartarus V2はProと全く同じ物理配列(キー01〜19、サムキー20、Hy
 - **感度(アクチュエーションポイント)設定なし**: V2にはアナログ深度が存在しないため、感度設定やライブキャリブレーションは対象外となる。V2検出時は`configui`の感度/キャリブレーションパネルが非表示になり、`config.toml`の`[actuation]`セクションは無視される。
 - **ライティングとレイヤーインジケータLED**: メインのRGBライティングエフェクトはProと同様に動作する。さらに、側面のレイヤー(キーマップ)インジケータLEDはV2実機で存在・点灯が確認されている(Proでは点灯しなかった部分)。
 - **Synapseとアンチチート**: Proと同様、起動前にSynapseのGUIを完全終了しておく必要があり、アンチチートに関する制約(7節)も同様に適用される。
+
+### 1.3 Tartarus V2 Pro についての補足
+
+**Razer Tartarus V2 Pro**(`PID 0x02EB`、2026年)は他の2機種とは別設計: **アナログキー27個**、十字キーの代わりに**サムスティック**、**スクロールホイールなし**、親指ボタン3つ(**Hypershift**・**キーマップ切替**・**プロファイル切替**)。プロトコルは実機のV2 Pro(ファームウェア v1.0)でドライバ自身の `probe` コマンドを使って解析した。検出時には `"Detected Razer Tartarus V2 Pro"` とログに出る。
+
+- **Proと同じアナログキー**: 起動時にキーパッドをアナログモードに切り替え、各キーの押し込み深度を読み取って、設定したアクチュエーションポイントでキー入力に変換する(4章とライブキャリブレーションも同様に使える)。ドライバ終了時には通常モードに戻る。
+- **オンボードキーはInterceptionでブロック**: キー・親指ボタン・サムスティックはすべてHID経由で直接読み取るが、ファームウェア**1.2**ではドライバ動作中もキーパッドがオンボードキーマップを入力し続ける(`` ` `` `1`〜`5` / `Tab` `Q` `W` `E` `R` `T` / `CapsLock` `A` `S` `D` `F` `G` / `Shift` `Z` `X` `C` `V` / `Ctrl` `B` `I` `Space` — つまりキー09/14/15/16はリマップに加えて`W`/`A`/`S`/`D`としても動く)。ドライバはこの入力をInterceptionでブロックする(`logs/run.log`にキーごとに1回`Tartarus V2 Pro typed scancode=... — blocked`と出る)。実キーボードには一切触れない。Interceptionが無くてもそれ以外は動作する。
+- **キー**: `key01`〜`key27` が27個のキー(キーキャップの番号どおり)。`key28` は**キーマップ切替**ボタン、`key29` は**プロファイル切替**ボタン。ドライバ動作中はオンボードのキーマップ/プロファイルを切り替えず、普通のキーとして使える(レイヤー・コンボ対応)。**Hypershift**ボタンはハイパーシフト(6章)を操作する。
+- **サムスティック**(`configui`の「サムスティック」パネル、`config.toml`の`[thumbstick]`): **アナログ**(既定)は入力に手を加えない — Windowsやゲームからは Xbox コントローラーのスティック。**キー**にすると旧十字キーのようにキーを押し続ける(既定は `W`/`S`/`A`/`D`、斜めなら2つ、押し込みで `SPACE`)。反応する倒し量は調整可能。キーモードでも、コントローラーを読むゲームにはスティックがそのまま見える。
+  - **左右のスティックと向き**(アナログモード): 出荷時のキーパッドはサムスティックをコントローラーの**右**スティックとして報告し、取り付けの向きのまま(上に倒すと「右」)。ファームウェア**1.2以降**(Razer Synapse でインストール)なら、キーパッド自体が**左**スティック(多くのゲームのキャラクター移動)として、**回転**(上に倒すと上)で報告できる。サムスティックパネルの**コントローラーのスティック**と**向き**で選ぶ(`stick = "left"`、`orientation = "rotated"`)。ドライバは起動時と保存時に、値が違うときだけキーパッドのアクティブなオンボードプロファイルに書き込み、ドライバ終了後もキーパッドに残る(Razer Synapse / Synapse Web でも同じ設定を確認・変更できる)。既定の「キーパッドの設定のまま」は何も書き込まない。古いファームウェアではこの2つは無視される(ログに1回記録)。
+  - キーモードはキーパッドの向きを自動で補正するので、どちらの向きでも上に倒せば上のキーになる。キーパッドを別の向きで持つ場合は**追加の回転**(`rotate`)で方向をさらに回せる。
+- **未検証**: ライティング効果とレイヤーインジケータLED(他機種と同じ方法でコマンドを送る。失敗は `logs/run.log` に記録される)、キーキャップの番号付け(全キーを順に押した1回の記録に基づく — 番号がずれているキーがあれば知らせてほしい)。
 
 ### 1.5 フォルダ構成
 
@@ -351,7 +395,7 @@ cd tartarus_driver
 cargo run --release -- configui
 ```
 
-コンソールに表示されるURL(`http://127.0.0.1:7878/`)をブラウザで開く。20個のキー(通常レイヤー・Layer1・Layer2それぞれ)、「ハイパーシフト」パネル(モード・切替方式・レイヤー数・修飾キー)、十字キー、ホイール、ホイールクリックのピッカーが並んでいるので、割り当てたいキーを選んで「保存」を押す。各キーピッカーには「基本」「メディア操作」のカテゴリ選択が付いており、先にカテゴリを絞ってから実際のキーを選べる。
+コンソールに表示されるURL(`http://127.0.0.1:7878/`)をブラウザで開く。20個のキー(通常レイヤー・Layer1・Layer2それぞれ)、「ハイパーシフト」パネル(モード・切替方式・レイヤー数・修飾キー)、十字キー、ホイール、ホイールクリックのピッカーが並んでいるので、割り当てたいキーを選んで「保存」を押す。各キーピッカーには「基本」「メディア操作」のカテゴリ選択が付いており、先にカテゴリを絞ってから実際のキーを選べる。20個のキーには、キーの組み合わせ(コンボ)を送るための修飾キー選択(`—`・`Ctrl+`・`Shift+`・`Alt+`・`Ctrl+Shift+`…)も先頭に付いている(下の「キーの組み合わせ」参照)。
 
 ページ右上に言語切り替え(English/日本語)がある。切り替えるとその場でページ全体が翻訳され、即座に保存される(下の「保存」ボタンとは独立)。次回`configui`を開いたときも覚えている(`config.toml`の`[configui]`セクションに記録)。既定は英語。
 
@@ -368,9 +412,26 @@ cargo run --release -- configui
 - アルファベット1文字: `"A"`〜`"Z"`
 - ファンクションキー: `"F1"`〜`"F24"`
 - 十字キー用: `"LEFT"` / `"UP"` / `"RIGHT"` / `"DOWN"`
-- その他: `"SPACE"` `"ENTER"` `"TAB"` `"ESCAPE"` `"BACKSPACE"` `"LSHIFT"` `"RSHIFT"` `"LCTRL"` `"RCTRL"` `"LALT"` `"RALT"` `"HOME"` `"END"` `"PAGEUP"` `"PAGEDOWN"` `"INSERT"` `"DELETE"`
+- その他: `"SPACE"` `"ENTER"` `"TAB"` `"ESCAPE"` `"GRAVE"`(`1`の左の`` ` ``キー。`` "`" ``でも可) `"BACKSPACE"` `"LSHIFT"` `"RSHIFT"` `"LCTRL"` `"RCTRL"` `"LALT"` `"RALT"` `"HOME"` `"END"` `"PAGEUP"` `"PAGEDOWN"` `"INSERT"` `"DELETE"`
 
 存在しないキー名を書いた場合、そのキーだけビルトインの既定値にフォールバックし、`logs/run.log`に警告が出る(ドライバが落ちることはない)。
+
+#### キーの組み合わせ(Ctrl/Shift/Alt + キー)
+
+メインキー(どのレイヤーでも)には、キー名の前に修飾キーを`+`でつないで書くと、キーの組み合わせ(コンボ)を割り当てられる:
+
+```toml
+[keys.default]
+key02 = "CTRL+1"
+key03 = "ALT+1"
+key04 = "CTRL+SHIFT+F5"
+```
+
+- 修飾キーは`CTRL`・`SHIFT`・`ALT`(順番自由、大文字小文字は区別しない。`configui`は`CTRL+SHIFT+ALT+キー`の順で保存する)。送信されるのは左側のCtrl/Shift/Alt。
+- キーパッドのキーを押している間、コンボは**押されたまま**になる。キーボードで押すのと同じで、修飾キー→キーの順に押し、離すときはキー→修飾キーの順に離す。そのため、コンボのキーを押したまま別のキーを押すと、そのキーにも修飾キーが掛かる(`CTRL+1`を押したまま`3`のキーを押す → Ctrl+3)。
+- 同じ修飾キーを使う2つのキーは同時に押せる。片方を離しても、もう片方のために修飾キーは押されたまま。ハイパーシフトの修飾キーモードや、`LCTRL`/`LSHIFT`/`LALT`を割り当てたキーも同じように共有する。
+- コンボはメインキー(`key01`…)のみ。十字キー・ホイール・中クリック・サムスティック・ハイパーシフトの修飾キーは単一のキーのみ。`configui`ではメディアキーに修飾キーを付けられない。
+- **送信先ウィンドウ**(§6.5)で*バックグラウンド*のウィンドウに送るコンボは、そのプログラムがウィンドウメッセージから修飾キーを読む場合のみ効く。まず`tartarus_driver sendto Wow.exe CTRL+1`で試すこと。
 
 ### 4. 感度(アクチュエーションポイント)を変える — Tartarus Proのみ
 
@@ -454,11 +515,12 @@ reactive_speed = 2       # 1-4、reactiveで使用
 |---|---|
 | アナログキーが何も反応しない(Pro) | Synapseのタスクトレイアイコンが本当に閉じているか確認(`Get-Process \| Where ProcessName -match 'Razer\|Synapse'`でGUIプロセスが出ないこと)。デバイスの抜き差しも有効な場合がある |
 | V2のキーがリマップされず`1`/`2`/`3`/`Tab`/`Q`…のまま入力される | Interceptionがインストールされていないか、`interception.dll`が`tartarus_driver.exe`の隣に置かれていない。`logs/run.log`にInterceptionに関する`WARNING`が出ていないか確認し、`README.md`の「既知の制約 / セットアップ追加手順」に従ってセットアップする |
+| V2 Proのキーがリマップ**以外の動作もする**(キー09/14/15/16が`W`/`A`/`S`/`D`のように移動する) | キーパッドのオンボードキーマップが漏れている(ファームウェア1.2)。`logs/run.log`にInterceptionに関する`WARNING`が出ていないか確認: 未インストールか、キーパッド用のキーボード枠が空いていない(抜き差しやファームウェア更新の後に起きる — Windowsを再起動する) |
 | メモ帳など大抵のアプリでは動くが特定のゲームだけ反応しない | そのゲームのアンチチートが合成入力をブロックしている可能性が高い — 上記7を参照。本ドライバ側での解決策は無い |
 | 十字キー/ホイールが元の矢印キー・スクロールとしても動いてしまう(二重入力) | 起動時ログに`WARNING: interception.dll could not be loaded`または`Interception::new() returned None`と出ていないか確認。前者は多くの場合、カーネルドライバは入っているが`interception.dll`自体が`tartarus_driver.exe`と同じフォルダにコピーされていない状態(README「既知の制約」の手順4)。カーネルドライバのインストールだけではエラーが出ないため見落としやすい |
 | `configui`で保存したのに反映されない | 約1秒待つ — 動作中のドライバは`config.toml`の変更を自動で拾う。`logs/run.log`に`config.toml reloaded`(構文エラーがある場合は`WARNING: ... keeping the previous settings`)が出ているか確認 |
 | `tray`モードでタスクトレイにアイコンが出ない | `logs/run.log`に`[tray] WARNING: ...`が出ていないか確認(ウィンドウクラス登録・ウィンドウ作成・アイコン追加のいずれかの失敗)。Explorerの再起動直後などは再度`tray`を起動し直す |
 | `config.toml`の一部のキーだけ既定値のままになる | `logs/run.log`に`WARNING: config.toml [...] は認識できないキー名です`が出ていないか確認。使えるキー名の一覧は本ファイルの3節を参照 |
-| 実キーボード/実マウスの動きが変になった | Interception/フックはTartarus ProまたはV2(VID `0x1532` / PID `0x0244` または `0x022B`)のハードウェアID一致だけを対象にしている(fail-open設計)。それでも問題が起きた場合はバグなので、`logs/run.log`を保存して調査する |
+| 実キーボード/実マウスの動きが変になった | Interception/フックはTartarus Pro・V2・V2 Pro(VID `0x1532` / PID `0x0244`・`0x022B`・`0x02EB`)のハードウェアID一致だけを対象にしている(fail-open設計)。それでも問題が起きた場合はバグなので、`logs/run.log`を保存して調査する |
 | ライティングを設定したのに光り方が変わらない | `logs/run.log`に`Lighting: effect set to "..."`が出ているか確認(出ていなければ`[lighting]`の`effect`が`"none"`のまま、または設定が読み込まれていない)。`WARNING: failed to send lighting ...`が出ていればHID書き込み自体が失敗している |
 

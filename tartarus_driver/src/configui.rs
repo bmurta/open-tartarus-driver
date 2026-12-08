@@ -11,7 +11,8 @@
 // own within about a second (v1.0.6 hot-reload, main.rs's run_driver loop).
 
 use crate::config::{ConfigPayload, DriverConfig};
-use crate::vkname::key_names_grouped;
+use crate::device::Model;
+use crate::vkname::{key_names_grouped, modifier_names};
 use crate::{eprintln, println, NUM_KEYS};
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
@@ -32,10 +33,13 @@ const FAVICON_ICO: &[u8] = include_bytes!("../assets/icon.ico");
 // picker offers (v1.0.5). Split at the source (vkname::key_names_grouped())
 // rather than the page inferring category from name shape, so the page's
 // vocabulary can never drift from what the driver actually accepts.
+// `modifiers` are the ones the 20 main keys can hold ("CTRL+1"), in the
+// canonical order combo names use.
 #[derive(Serialize)]
 struct KeyOptions {
     basic: Vec<String>,
     media: Vec<String>,
+    modifiers: Vec<String>,
 }
 
 // One row of GET /api/windows — the "Target Windows" panel's picker of
@@ -58,11 +62,19 @@ fn open_windows() -> Vec<OpenWindow> {
     list
 }
 
+// What the page needs to know to show the right panels: how many key rows
+// (key_count) and actuation rows (analog_key_count), and which of D-pad +
+// wheel / thumbstick exist. With no device detected it shows the original
+// 20-key layout.
 #[derive(Serialize)]
 struct DeviceInfo {
     model: Option<&'static str>,
     name: Option<&'static str>,
     has_analog: bool,
+    key_count: usize,
+    analog_key_count: usize,
+    has_dpad_wheel: bool,
+    has_thumbstick: bool,
 }
 
 // The model the running driver detected (tray mode, same process), else a
@@ -77,11 +89,19 @@ fn device_info(model: Option<crate::device::Model>) -> DeviceInfo {
             model: Some(m.id()),
             name: Some(m.name()),
             has_analog: m.has_analog_keys(),
+            key_count: m.key_count(),
+            analog_key_count: m.analog_key_count(),
+            has_dpad_wheel: m.has_dpad_and_wheel(),
+            has_thumbstick: m.has_thumbstick(),
         },
         None => DeviceInfo {
             model: None,
             name: None,
             has_analog: false,
+            key_count: 20,
+            analog_key_count: 0,
+            has_dpad_wheel: true,
+            has_thumbstick: false,
         },
     }
 }
@@ -284,46 +304,91 @@ fn run_calibration_thread() {
         }
     };
 
-    if !crate::device::active().or_else(|| crate::device::detect(&api)).is_some_and(|m| m.has_analog_keys()) {
-        eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro.");
-        CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
-        return;
+    if let Ok(mut depths) = CALIBRATION_DEPTHS.lock() {
+        *depths = [0; NUM_KEYS];
     }
+    match crate::device::active().or_else(|| crate::device::detect(&api)) {
+        Some(Model::Pro) => calibrate_pro(&api, start),
+        Some(Model::V2Pro) => calibrate_v2_pro(&api, start),
+        _ => eprintln!("[calibration] WARNING: live calibration needs a Tartarus Pro or Tartarus V2 Pro."),
+    }
+    CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
+    println!("[calibration] Stopped.");
+}
 
+fn calibration_running(start: Instant) -> bool {
+    CALIBRATION_ACTIVE.load(Ordering::SeqCst) && start.elapsed() < CALIBRATION_MAX_DURATION
+}
+
+fn calibrate_pro(api: &hidapi::HidApi, start: Instant) {
     // Best-effort device-mode-3 unlock, in case the main driver isn't
     // already running and nothing else has sent it this session. Harmless
     // to resend if it has (idempotent, confirmed on real hardware).
-    // Explicitly the Pro's PID (not "whatever is detected"): the guard above
-    // already established a Pro is present, and the device-mode-3 unlock
-    // must never be sent to a Tartarus V2 (see device.rs).
-    if let Some(ctrl) = crate::open_razer_control_device(&api, crate::device::PID_PRO) {
+    // Explicitly the Pro (not "whatever is detected"): the caller already
+    // established a Pro is present, and this exact unlock must never be
+    // sent to a Tartarus V2 (see device.rs).
+    if let Some(ctrl) = crate::open_razer_control_device(api, Model::Pro) {
         let cmd = crate::build_razer_cmd(0x01, 0x00, 0x04, &[0x03, 0x00]);
         let _ = ctrl.send_feature_report(&cmd);
     }
 
-    let devices = try_open_analog_devices(&api);
+    let devices = try_open_analog_devices(api);
     if devices.is_empty() {
-        eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro (analog stream interface could not be opened).");
-        CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
+        eprintln!("[calibration] WARNING: the Tartarus Pro's analog stream interface could not be opened.");
         return;
     }
 
     println!("[calibration] Started — press keys on the Tartarus Pro to see live depth values.");
     let mut buf = [0u8; 64];
-    while CALIBRATION_ACTIVE.load(Ordering::SeqCst) && start.elapsed() < CALIBRATION_MAX_DURATION {
+    while calibration_running(start) {
         for (_interface, device) in &devices {
             if let Ok(len) = device.read(&mut buf)
-                && len > NUM_KEYS
+                && len > crate::PRO_KEYS
                 && buf[0] == crate::ANALOG_REPORT_ID
                 && let Ok(mut depths) = CALIBRATION_DEPTHS.lock()
             {
-                depths.copy_from_slice(&buf[1..1 + NUM_KEYS]);
+                depths[..crate::PRO_KEYS].copy_from_slice(&buf[1..1 + crate::PRO_KEYS]);
             }
         }
         std::thread::sleep(Duration::from_micros(500));
     }
-    CALIBRATION_ACTIVE.store(false, Ordering::SeqCst);
-    println!("[calibration] Stopped.");
+}
+
+fn calibrate_v2_pro(api: &hidapi::HidApi, start: Instant) {
+    // With the driver running in this process (tray mode) the keypad is
+    // already streaming. Standalone `configui` turns streaming on itself and
+    // back off afterwards, so the keypad doesn't stay mute.
+    let standalone = crate::device::active().is_none();
+    let ctrl = crate::open_razer_control_device(api, Model::V2Pro);
+    if standalone && let Some(ctrl) = &ctrl {
+        crate::set_device_mode(ctrl, Model::V2Pro, 0x03);
+    }
+
+    let devices = crate::v2pro::open_key_collections(api);
+    if devices.is_empty() {
+        eprintln!("[calibration] WARNING: the Tartarus V2 Pro's key interface could not be opened.");
+    } else {
+        println!("[calibration] Started — press keys on the Tartarus V2 Pro to see live depth values.");
+        let mut buf = [0u8; 64];
+        while calibration_running(start) {
+            for device in &devices {
+                while let Ok(n) = device.read(&mut buf)
+                    && n > 0
+                {
+                    if let Some(analog) = crate::v2pro::calibration_depths(&buf[..n])
+                        && let Ok(mut depths) = CALIBRATION_DEPTHS.lock()
+                    {
+                        depths[..analog.len()].copy_from_slice(&analog);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+
+    if standalone && let Some(ctrl) = &ctrl {
+        crate::set_device_mode(ctrl, Model::V2Pro, 0x00);
+    }
 }
 
 pub fn run_configui_server() {
@@ -380,15 +445,16 @@ fn handle_request(request: tiny_http::Request) {
         }
         (Method::Get, "/api/key-options") => {
             let (basic, media) = key_names_grouped();
-            let json = serde_json::to_string(&KeyOptions { basic, media })
-                .unwrap_or_else(|_| "{\"basic\":[],\"media\":[]}".to_string());
+            let json = serde_json::to_string(&KeyOptions { basic, media, modifiers: modifier_names() })
+                .unwrap_or_else(|_| "{\"basic\":[],\"media\":[],\"modifiers\":[]}".to_string());
             request.respond(json_response(json, 200))
         }
         (Method::Post, "/api/calibration/start") => {
             if !current_device_info().has_analog {
-                eprintln!("[calibration] WARNING: live calibration is only available on the Tartarus Pro.");
+                eprintln!("[calibration] WARNING: live calibration needs a Tartarus Pro or Tartarus V2 Pro.");
                 request.respond(json_response(
-                    "{\"ok\":false,\"error\":\"live calibration is only available on the Tartarus Pro\"}".to_string(),
+                    "{\"ok\":false,\"error\":\"live calibration needs a Tartarus Pro or Tartarus V2 Pro\"}"
+                        .to_string(),
                     400,
                 ))
             } else {
@@ -503,21 +569,24 @@ fn respond_ignore_error(result: std::io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device::Model;
 
     #[test]
-    fn device_info_serializes_expected_json_for_pro_v2_and_none() {
+    fn device_info_serializes_expected_json_for_every_model_and_none() {
         assert_eq!(
             serde_json::to_string(&device_info(Some(Model::Pro))).unwrap(),
-            r#"{"model":"pro","name":"Tartarus Pro","has_analog":true}"#
+            r#"{"model":"pro","name":"Tartarus Pro","has_analog":true,"key_count":20,"analog_key_count":20,"has_dpad_wheel":true,"has_thumbstick":false}"#
         );
         assert_eq!(
             serde_json::to_string(&device_info(Some(Model::V2))).unwrap(),
-            r#"{"model":"v2","name":"Tartarus V2","has_analog":false}"#
+            r#"{"model":"v2","name":"Tartarus V2","has_analog":false,"key_count":20,"analog_key_count":0,"has_dpad_wheel":true,"has_thumbstick":false}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&device_info(Some(Model::V2Pro))).unwrap(),
+            r#"{"model":"v2pro","name":"Tartarus V2 Pro","has_analog":true,"key_count":29,"analog_key_count":27,"has_dpad_wheel":false,"has_thumbstick":true}"#
         );
         assert_eq!(
             serde_json::to_string(&device_info(None)).unwrap(),
-            r#"{"model":null,"name":null,"has_analog":false}"#
+            r#"{"model":null,"name":null,"has_analog":false,"key_count":20,"analog_key_count":0,"has_dpad_wheel":true,"has_thumbstick":false}"#
         );
     }
 }

@@ -20,6 +20,8 @@ windows = { version = "0.58.0", features = [
     "Win32_System_Console",
     # OpenProcess/QueryFullProcessImageNameW: program names for [targeting]
     "Win32_System_Threading",
+    # XInputGetState: the Tartarus V2 Pro's thumbstick (an Xbox controller to Windows)
+    "Win32_UI_Input_XboxController",
     "Win32_Foundation",
 ] }
 
@@ -30,6 +32,11 @@ windows = { version = "0.58.0", features = [
 # "Known limitation / extra setup step"). build.rs delay-loads interception.dll
 # (/DELAYLOAD) so a missing DLL can't stop the process from starting.
 interception = "0.1.2"
+# The raw C bindings underneath `interception` (already one of its
+# dependencies). The `probe` subcommand uses them directly because the safe
+# wrapper turns any scan code it has no name for into Esc, and discovering
+# an unknown device's scan codes is the whole point of a probe.
+interception-sys = "0.1.3"
 
 # Reading and writing the config file (config.toml)
 serde = { version = "1.0", features = ["derive"] }
